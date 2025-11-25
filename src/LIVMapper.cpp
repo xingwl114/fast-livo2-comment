@@ -186,12 +186,14 @@ void LIVMapper::initializeFiles()
 
 void LIVMapper::initializeSubscribersAndPublishers(ros::NodeHandle &nh, image_transport::ImageTransport &it) 
 {
+  // 订阅通道，关联回调函数
   sub_pcl = p_pre->lidar_type == AVIA ? 
             nh.subscribe(lid_topic, 200000, &LIVMapper::livox_pcl_cbk, this): 
             nh.subscribe(lid_topic, 200000, &LIVMapper::standard_pcl_cbk, this);
   sub_imu = nh.subscribe(imu_topic, 200000, &LIVMapper::imu_cbk, this);
   sub_img = nh.subscribe(img_topic, 200000, &LIVMapper::img_cbk, this);
   
+  // 注册写出去的通道
   pubLaserCloudFullRes = nh.advertise<sensor_msgs::PointCloud2>("/cloud_registered", 100);
   pubNormal = nh.advertise<visualization_msgs::MarkerArray>("visualization_marker", 100);
   pubSubVisualMap = nh.advertise<sensor_msgs::PointCloud2>("/cloud_visual_sub_map_before", 100);
@@ -228,9 +230,10 @@ void LIVMapper::gravityAlignment()
   {
     std::cout << "Gravity Alignment Starts" << std::endl;
     V3D ez(0, 0, -1), gz(_state.gravity);
+    // 重力对齐所需的旋转矩阵
     Quaterniond G_q_I0 = Quaterniond::FromTwoVectors(gz, ez);
     M3D G_R_I0 = G_q_I0.toRotationMatrix();
-
+    // 其它状态更新
     _state.pos_end = G_R_I0 * _state.pos_end;
     _state.rot_end = G_R_I0 * _state.rot_end;
     _state.vel_end = G_R_I0 * _state.vel_end;
@@ -244,8 +247,10 @@ void LIVMapper::processImu()
 {
   // double t0 = omp_get_wtime();
 
+  // imu初始化+imu积分递推+点云去畸变
   p_imu->Process2(LidarMeasures, _state, feats_undistort);
 
+  //重力方向对齐
   if (gravity_align_en) gravityAlignment();
 
   state_propagat = _state;
@@ -343,26 +348,28 @@ void LIVMapper::handleLIO()
 
   double t0 = omp_get_wtime();
 
+  // 点云数据降采样
   downSizeFilterSurf.setInputCloud(feats_undistort);
-  downSizeFilterSurf.filter(*feats_down_body);
+  downSizeFilterSurf.filter(*feats_down_body); 
   
   double t_down = omp_get_wtime();
 
   feats_down_size = feats_down_body->points.size();
-  voxelmap_manager->feats_down_body_ = feats_down_body;
-  transformLidar(_state.rot_end, _state.pos_end, feats_down_body, feats_down_world);
+  voxelmap_manager->feats_down_body_ = feats_down_body; 
+  transformLidar(_state.rot_end, _state.pos_end, feats_down_body, feats_down_world); //坐标系变换，点云转换到word坐标系
   voxelmap_manager->feats_down_world_ = feats_down_world;
   voxelmap_manager->feats_down_size_ = feats_down_size;
   
   if (!lidar_map_inited) 
   {
+    // 初始化体素地图
     lidar_map_inited = true;
-    voxelmap_manager->BuildVoxelMap();
+    voxelmap_manager->BuildVoxelMap(); 
   }
 
   double t1 = omp_get_wtime();
-
-  voxelmap_manager->StateEstimation(state_propagat);
+  // 状态估计
+  voxelmap_manager->StateEstimation(state_propagat); 
   _state = voxelmap_manager->state_;
   _pv_list = voxelmap_manager->pv_list_;
 
@@ -406,6 +413,7 @@ void LIVMapper::handleLIO()
   double t3 = omp_get_wtime();
 
   PointCloudXYZI::Ptr world_lidar(new PointCloudXYZI());
+  // 根据优化后的位姿将lidar点云转到world坐标系，更新voxelmap_manager->pv_list_
   transformLidar(_state.rot_end, _state.pos_end, feats_down_body, world_lidar);
   for (size_t i = 0; i < world_lidar->points.size(); i++) 
   {
@@ -416,6 +424,7 @@ void LIVMapper::handleLIO()
           (-point_crossmat) * _state.cov.block<3, 3>(0, 0) * (-point_crossmat).transpose() + _state.cov.block<3, 3>(3, 3);
     voxelmap_manager->pv_list_[i].var = var;
   }
+  // 更新体素地图
   voxelmap_manager->UpdateVoxelMap(voxelmap_manager->pv_list_);
   std::cout << "[ LIO ] Update Voxel Map" << std::endl;
   _pv_list = voxelmap_manager->pv_list_;
@@ -424,6 +433,7 @@ void LIVMapper::handleLIO()
 
   if(voxelmap_manager->config_setting_.map_sliding_en)
   {
+    // 滑动体素地图：未使用
     voxelmap_manager->mapSliding();
   }
   
@@ -532,17 +542,19 @@ void LIVMapper::run()
   while (ros::ok()) 
   {
     ros::spinOnce();
+    // 打包数据
     if (!sync_packages(LidarMeasures)) 
     {
       rate.sleep();
       continue;
     }
+    // 处理第一帧数据
     handleFirstFrame();
-
+    // imu相关处理：初始化、积分递推、点云去畸变
     processImu();
 
     // if (!p_imu->imu_time_init) continue;
-
+    // 状态估计和建图
     stateEstimationAndMapping();
   }
   savePCD();
@@ -637,7 +649,7 @@ void LIVMapper::transformLidar(const Eigen::Matrix3d rot, const Eigen::Vector3d 
   {
     pcl::PointXYZINormal p_c = input_cloud->points[i];
     Eigen::Vector3d p(p_c.x, p_c.y, p_c.z);
-    p = (rot * (extR * p + extT) + t);
+    p = (rot * (extR * p + extT) + t); //pw=Twi*Til*pl
     PointType pi;
     pi.x = p(0);
     pi.y = p(1);
@@ -698,8 +710,9 @@ void LIVMapper::standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg)
   }
   // ROS_INFO("get point cloud at time: %.6f", msg->header.stamp.toSec());
   PointCloudXYZI::Ptr ptr(new PointCloudXYZI());
-  p_pre->process(msg, ptr);
-  lid_raw_data_buffer.push_back(ptr);
+  // 数据预处理
+  p_pre->process(msg, ptr); 
+  lid_raw_data_buffer.push_back(ptr); // 缓存数据
   lid_header_time_buffer.push_back(cur_head_time);
   last_timestamp_lidar = cur_head_time;
 
@@ -755,6 +768,21 @@ void LIVMapper::imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in)
   if (!imu_en) return;
 
   if (last_timestamp_lidar < 0.0) return;
+
+  // ROS_INFO_THROTTLE(1.0, ...) 表示每隔 1.0 秒才打印一次，防止刷屏
+  ROS_INFO_THROTTLE(0.1, 
+      "\n[IMU Check] Timestamp: %.6f\n"
+      "  --> Acc (m/s^2): x=%.4f, y=%.4f, z=%.4f\n"
+      "  --> Gyr (rad/s): x=%.4f, y=%.4f, z=%.4f",
+      msg_in->header.stamp.toSec(),
+      msg_in->linear_acceleration.x,
+      msg_in->linear_acceleration.y,
+      msg_in->linear_acceleration.z,
+      msg_in->angular_velocity.x,
+      msg_in->angular_velocity.y,
+      msg_in->angular_velocity.z
+  );
+
   // ROS_INFO("get imu at time: %.6f", msg_in->header.stamp.toSec());
   sensor_msgs::Imu::Ptr msg(new sensor_msgs::Imu(*msg_in));
   msg->header.stamp = ros::Time().fromSec(msg->header.stamp.toSec() - imu_time_offset);
@@ -769,7 +797,7 @@ void LIVMapper::imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in)
   msg->header.stamp = ros::Time().fromSec(timestamp);
 
   mtx_buffer.lock();
-
+  // 时间戳回退
   if (last_timestamp_imu > 0.0 && timestamp < last_timestamp_imu)
   {
     mtx_buffer.unlock();
@@ -788,12 +816,13 @@ void LIVMapper::imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in)
   // }
 
   last_timestamp_imu = timestamp;
-
+  // 缓存数据
   imu_buffer.push_back(msg);
   // cout<<"got imu: "<<timestamp<<" imu size "<<imu_buffer.size()<<endl;
   mtx_buffer.unlock();
   if (imu_prop_enable)
   {
+    // 暂时未使用
     mtx_buffer_imu_prop.lock();
     if (imu_prop_enable && !p_imu->imu_need_init) { prop_imu_buffer.push_back(*msg); }
     newest_imu = *msg;
@@ -831,8 +860,10 @@ void LIVMapper::img_cbk(const sensor_msgs::ImageConstPtr &msg_in)
   double msg_header_time = msg->header.stamp.toSec() + img_time_offset;
   if (abs(msg_header_time - last_timestamp_img) < 0.001) return;
   ROS_INFO("Get image, its header time: %.6f", msg_header_time);
+  //时间戳是负值：严重错误
   if (last_timestamp_lidar < 0) return;
 
+  // 时间戳回退
   if (msg_header_time < last_timestamp_img)
   {
     ROS_ERROR("image loop back. \n");
@@ -853,7 +884,7 @@ void LIVMapper::img_cbk(const sensor_msgs::ImageConstPtr &msg_in)
 
   cv::Mat img_cur = getImageFromMsg(msg);
   img_buffer.push_back(img_cur);
-  img_time_buffer.push_back(img_time_correct);
+  img_time_buffer.push_back(img_time_correct); // 缓存数据
 
   // ROS_INFO("Correct Image time: %.6f", img_time_correct);
 
@@ -867,6 +898,7 @@ void LIVMapper::img_cbk(const sensor_msgs::ImageConstPtr &msg_in)
 
 bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
 {
+  // 如果某个待处理的通道没有数据，则返回false
   if (lid_raw_data_buffer.empty() && lidar_en) return false;
   if (img_buffer.empty() && img_en) return false;
   if (imu_buffer.empty() && imu_en) return false;
@@ -925,15 +957,17 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
   {
     /*** For LIVO mode, the time of LIO update is set to be the same as VIO, LIO
      * first than VIO imediatly ***/
-    EKF_STATE last_lio_vio_flg = meas.lio_vio_flg;
+    EKF_STATE last_lio_vio_flg = meas.lio_vio_flg; //记录上次处理的模式
     // double t0 = omp_get_wtime();
     switch (last_lio_vio_flg)
     {
     // double img_capture_time = meas.lidar_frame_beg_time + exposure_time_init;
-    case WAIT:
+    case WAIT: // 没有break，此状态与VIO执行相同处理
     case VIO:
     {
+      //上一次是VIO
       // printf("!!! meas.lio_vio_flg: %d \n", meas.lio_vio_flg);
+      // 目标时间：图像时间
       double img_capture_time = img_time_buffer.front() + exposure_time_init;
       /*** has img topic, but img topic timestamp larger than lidar end time,
        * process lidar topic. After LIO update, the meas.lidar_frame_end_time
@@ -942,10 +976,11 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       // printf("[ Data Cut ] wait \n");
       // printf("[ Data Cut ] last_lio_update_time: %lf \n",
       // meas.last_lio_update_time);
-
+      // 最新的lidar点和imu时间
       double lid_newest_time = lid_header_time_buffer.back() + lid_raw_data_buffer.back()->points.back().curvature / double(1000);
       double imu_newest_time = imu_buffer.back()->header.stamp.toSec();
 
+      // 如果图像时间早于上一次处理的点云数据，return false
       if (img_capture_time < meas.last_lio_update_time + 0.00001)
       {
         img_buffer.pop_front();
@@ -953,7 +988,7 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
         ROS_ERROR("[ Data Cut ] Throw one image frame! \n");
         return false;
       }
-
+      // 如果图像时间晚于最新的激光点时间和，return false
       if (img_capture_time > lid_newest_time || img_capture_time > imu_newest_time)
       {
         // ROS_ERROR("lost first camera frame");
@@ -971,6 +1006,7 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       mtx_buffer.lock();
       while (!imu_buffer.empty())
       {
+        // 打包 IMU：提取从“上一次lidar处理时刻”到“这张照片时间”之间的所有 IMU 数据
         if (imu_buffer.front()->header.stamp.toSec() > m.lio_time) break;
 
         if (imu_buffer.front()->header.stamp.toSec() > meas.last_lio_update_time) m.imu.push_back(imu_buffer.front());
@@ -981,7 +1017,7 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       }
       mtx_buffer.unlock();
       sig_buffer.notify_all();
-
+      // 接盘旧数据：把上一次被切剩下的“后半段”点云，作为这一次的“前半段
       *(meas.pcl_proc_cur) = *(meas.pcl_proc_next);
       PointCloudXYZI().swap(*meas.pcl_proc_next);
 
@@ -990,7 +1026,7 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       meas.pcl_proc_cur->reserve(max_size);
       meas.pcl_proc_next->reserve(max_size);
       // deque<PointCloudXYZI::Ptr> lidar_buffer_tmp;
-
+      // 处理新数据：循环读取 LiDAR 缓冲区，直到覆盖图像时间，确保送去EKF状态传播的点云，刚好就在照片拍摄的那一瞬间结束
       while (!lid_raw_data_buffer.empty())
       {
         if (lid_header_time_buffer.front() > img_capture_time) break;
@@ -1004,18 +1040,19 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
           if (pcl[i].curvature < max_offs_time_ms)
           {
             pt.curvature += (frame_header_time - meas.last_lio_update_time) * 1000.0f;
-            meas.pcl_proc_cur->points.push_back(pt);
+            meas.pcl_proc_cur->points.push_back(pt); // 前半段，这次处理
           }
           else
           {
             pt.curvature += (frame_header_time - m.lio_time) * 1000.0f;
-            meas.pcl_proc_next->points.push_back(pt);
+            meas.pcl_proc_next->points.push_back(pt); // // 后半段，下次处理
           }
         }
+        // 弹出数据
         lid_raw_data_buffer.pop_front();
         lid_header_time_buffer.pop_front();
       }
-
+      //记录打包数据，设置本次处理的模式LIO
       meas.measures.push_back(m);
       meas.lio_vio_flg = LIO;
       // meas.last_lio_update_time = m.lio_time;
@@ -1028,12 +1065,15 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
 
     case LIO:
     {
-      double img_capture_time = img_time_buffer.front() + exposure_time_init;
+      // 上次的处理模式是LIO
+      // 目标时间戳
+      double img_capture_time = img_time_buffer.front() + exposure_time_init; 
+      // 说明本次的处理模式是VIO
       meas.lio_vio_flg = VIO;
       // printf("[ Data Cut ] VIO \n");
       meas.measures.clear();
       double imu_time = imu_buffer.front()->header.stamp.toSec();
-
+      // 记录打包的数据
       struct MeasureGroup m;
       m.vio_time = img_capture_time;
       m.lio_time = meas.last_lio_update_time;
@@ -1048,11 +1088,11 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       //   printf("[ Data Cut ] imu time: %lf \n",
       //   imu_buffer.front()->header.stamp.toSec());
       // }
-      img_buffer.pop_front();
+      img_buffer.pop_front(); // 弹出数据
       img_time_buffer.pop_front();
       mtx_buffer.unlock();
       sig_buffer.notify_all();
-      meas.measures.push_back(m);
+      meas.measures.push_back(m); //打包数据
       lidar_pushed = false; // after VIO update, the _lidar_frame_end_time will be refresh.
       // printf("[ Data Cut ] VIO process time: %lf \n", omp_get_wtime() - t0);
       return true;

@@ -82,7 +82,7 @@ void Preprocess::process(const sensor_msgs::PointCloud2::ConstPtr &msg, PointClo
     break;
 
   case ROBOSENSE:
-    robosense_handler(msg);
+    robosense_handler(msg); //当前使用的雷达
     break;
 
   default:
@@ -709,7 +709,7 @@ void Preprocess::xt32_handler(const sensor_msgs::PointCloud2::ConstPtr &msg)
 
 void Preprocess::robosense_handler(const sensor_msgs::PointCloud2::ConstPtr &msg)
 {
-  pl_surf.clear();
+  pl_surf.clear(); //默认所有的点都是平面点，未使用曲率筛选平面
 
   pcl::PointCloud<robosense_ros::Point> pl_orig;
   pcl::fromROSMsg(*msg, pl_orig);
@@ -719,11 +719,12 @@ void Preprocess::robosense_handler(const sensor_msgs::PointCloud2::ConstPtr &msg
   double time_head = pl_orig.points[0].timestamp;
   for (int i = 0; i < plsize; ++i)
   {
-    if (i % point_filter_num != 0) continue;
+    if (i % point_filter_num != 0) continue; //对点云数量进行降采样
 
     const auto& pt = pl_orig.points[i];
     const double x = pt.x, y = pt.y, z = pt.z;
     const double dist_sqr = x * x + y * y + z * z;
+    // 过滤盲区内的点和NAN点
     const bool is_valid = (dist_sqr >= blind_sqr) && !std::isnan(x) && !std::isnan(y) && !std::isnan(z);
     if (!is_valid) continue;
 
@@ -738,8 +739,9 @@ void Preprocess::robosense_handler(const sensor_msgs::PointCloud2::ConstPtr &msg
     added_pt.curvature = (pt.timestamp - time_head) * 1000.0;
     pl_surf.points.push_back(added_pt);
   }
+  // 按照时间戳进行排序
   std::sort(pl_surf.points.begin(), pl_surf.points.end(), [](const PointType &a, const PointType &b) {
-    return a.curvature < b.curvature;
+    return a.curvature < b.curvature; 
   });
 }
 
