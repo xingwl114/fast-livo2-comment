@@ -707,39 +707,116 @@ void Preprocess::xt32_handler(const sensor_msgs::PointCloud2::ConstPtr &msg)
   // pub_func(pl_surf, pub_corn, msg->header.stamp);
 }
 
+// void Preprocess::robosense_handler(const sensor_msgs::PointCloud2::ConstPtr &msg)
+// {
+//   pl_surf.clear(); //默认所有的点都是平面点，未使用曲率筛选平面
+//   pcl::PointCloud<robosense_ros::Point> pl_orig;
+//   pcl::fromROSMsg(*msg, pl_orig);
+//   int plsize = pl_orig.size();
+//   pl_surf.reserve(plsize);
+//   double time_head = pl_orig.points[0].timestamp;
+//   for (int i = 0; i < plsize; ++i)
+//   {
+//     if (i % point_filter_num != 0) continue; //对点云数量进行降采样
+//     const auto& pt = pl_orig.points[i];
+//     const double x = pt.x, y = pt.y, z = pt.z;
+//     const double dist_sqr = x * x + y * y + z * z;
+//     // 过滤盲区内的点和NAN点
+//     const bool is_valid = (dist_sqr >= blind_sqr) && !std::isnan(x) && !std::isnan(y) && !std::isnan(z);
+//     if (!is_valid) continue;
+//     PointType added_pt;
+//     added_pt.normal_x = 0;
+//     added_pt.normal_y = 0;
+//     added_pt.normal_z = 0;
+//     added_pt.x = pt.x;
+//     added_pt.y = pt.y;
+//     added_pt.z = pt.z;
+//     added_pt.intensity = pt.intensity;
+//     std::cout<<"i: "<<i<<" time_head: "<<std::to_string(time_head)<<" pt.timestamp: "<<std::to_string(pt.timestamp)<<'\n';
+//     added_pt.curvature = (pt.timestamp - time_head) * 1000.0;
+//     pl_surf.points.push_back(added_pt);
+//   }
+//   // 按照时间戳进行排序
+//   std::sort(pl_surf.points.begin(), pl_surf.points.end(), [](const PointType &a, const PointType &b) {
+//     return a.curvature < b.curvature; 
+//   });
+// }
+
 void Preprocess::robosense_handler(const sensor_msgs::PointCloud2::ConstPtr &msg)
 {
   pl_surf.clear(); //默认所有的点都是平面点，未使用曲率筛选平面
+  pl_surf.reserve(msg->width * msg->height);
 
-  pcl::PointCloud<robosense_ros::Point> pl_orig;
-  pcl::fromROSMsg(*msg, pl_orig);
-  int plsize = pl_orig.size();
-  pl_surf.reserve(plsize);
+  // 1. 获取字段偏移量
+  int offset_x = -1, offset_y = -1, offset_z = -1;
+  int offset_intensity = -1, offset_dt = -1;
+  
+  for (size_t i = 0; i < msg->fields.size(); ++i) {
+    const auto& field = msg->fields[i];
+    if (field.name == "x") offset_x = field.offset;
+    else if (field.name == "y") offset_y = field.offset;
+    else if (field.name == "z") offset_z = field.offset;
+    else if (field.name == "intensity") offset_intensity = field.offset;
+    else if (field.name == "dt") offset_dt = field.offset;  // 时间差字段
+  }
 
-  double time_head = pl_orig.points[0].timestamp;
-  for (int i = 0; i < plsize; ++i)
-  {
+  // 2. 检查必要的字段是否存在
+  if (offset_x == -1 || offset_y == -1 || offset_z == -1) {
+    ROS_ERROR("Missing required fields (x, y, z) in point cloud");
+    return;
+  }
+
+  if (offset_dt == -1) {
+    ROS_WARN("No dt field found in point cloud. Time compensation will not work properly.");
+  }
+
+  // 3. 遍历所有点
+  for (uint32_t i = 0; i < msg->width * msg->height; ++i) {
     if (i % point_filter_num != 0) continue; //对点云数量进行降采样
 
-    const auto& pt = pl_orig.points[i];
-    const double x = pt.x, y = pt.y, z = pt.z;
-    const double dist_sqr = x * x + y * y + z * z;
+    const uint8_t* point_data = &msg->data[i * msg->point_step];
+    
+    // 提取坐标
+    float x = *reinterpret_cast<const float*>(point_data + offset_x);
+    float y = *reinterpret_cast<const float*>(point_data + offset_y);
+    float z = *reinterpret_cast<const float*>(point_data + offset_z);
+    
     // 过滤盲区内的点和NAN点
-    const bool is_valid = (dist_sqr >= blind_sqr) && !std::isnan(x) && !std::isnan(y) && !std::isnan(z);
+    const double dist_sqr = x * x + y * y + z * z;
+    const bool is_valid = (dist_sqr >= blind_sqr) && 
+                         !std::isnan(x) && !std::isnan(y) && !std::isnan(z);
     if (!is_valid) continue;
+
+    // 提取强度
+    float intensity = 0.0;
+    if (offset_intensity != -1) {
+      intensity = *reinterpret_cast<const float*>(point_data + offset_intensity);
+    }
+
+    // 提取 dt 时间差
+    float dt = 0.0;
+    if (offset_dt != -1) {
+      dt = *reinterpret_cast<const float*>(point_data + offset_dt);
+    }
 
     PointType added_pt;
     added_pt.normal_x = 0;
     added_pt.normal_y = 0;
     added_pt.normal_z = 0;
-    added_pt.x = pt.x;
-    added_pt.y = pt.y;
-    added_pt.z = pt.z;
-    added_pt.intensity = pt.intensity;
-    added_pt.curvature = (pt.timestamp - time_head) * 1000.0;
+    added_pt.x = x;
+    added_pt.y = y;
+    added_pt.z = z;
+    added_pt.intensity = intensity;
+    
+    // 直接使用 dt 字段作为时间差（转换为毫秒）
+    added_pt.curvature = dt * 1000.0;
+
+    // std::cout<<"i: "<<i<<" dt: "<<added_pt.curvature/1000.<<'\n';
+    
     pl_surf.points.push_back(added_pt);
   }
-  // 按照时间戳进行排序
+
+  // 4. 按照时间戳进行排序
   std::sort(pl_surf.points.begin(), pl_surf.points.end(), [](const PointType &a, const PointType &b) {
     return a.curvature < b.curvature; 
   });

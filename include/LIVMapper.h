@@ -137,6 +137,7 @@ public:
   PointCloudXYZI::Ptr pcl_w_wait_pub;
   PointCloudXYZI::Ptr pcl_wait_pub;
   PointCloudXYZRGB::Ptr pcl_wait_save;
+  PointCloudXYZRGB::Ptr pcl_current_save;
   PointCloudXYZI::Ptr pcl_wait_save_intensity;
 
   ofstream fout_pre, fout_out, fout_pcd_pos, fout_points;
@@ -183,5 +184,11 @@ public:
   double aver_time_icp = 0;
   double aver_time_map_inre = 0;
   bool colmap_output_en = false;
+  // 新增变量和函数
+  V3D last_vio_pos_{0,0,0};
+  StatesGroup last_lio_state_;
+  bool is_first_pos_= true;
+  void WriteVioProjectionDataToFile(cv::Mat const& img_origin);
+  void WriteLioProjectionDataToFile();
 };
 #endif

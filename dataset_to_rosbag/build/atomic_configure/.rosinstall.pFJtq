@@ -1,0 +1,2 @@
+- setup-file:
+    local-name: /root/catkin_ws/src/FAST-LIVO2/dataset_to_rosbag/build/devel/setup.sh
