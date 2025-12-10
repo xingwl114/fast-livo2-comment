@@ -66,7 +66,8 @@ public:
   std::condition_variable sig_buffer;
 
   SLAM_MODE slam_mode_;
-  std::unordered_map<VOXEL_LOCATION, VoxelOctoTree *> voxel_map;
+  // std::unordered_map<VOXEL_LOCATION, VoxelOctoTree *> voxel_map;
+  std::list<std::pair<VOXEL_LOCATION, std::shared_ptr<VoxelOctoTree>>>voxel_map;
   
   string root_dir;
   string lid_topic, imu_topic, seq_name, img_topic;
@@ -185,9 +186,12 @@ public:
   double aver_time_map_inre = 0;
   bool colmap_output_en = false;
   // 新增变量和函数
-  V3D last_vio_pos_{0,0,0};
-  StatesGroup last_lio_state_;
+  bool save_vio_file_ = false;
+  bool save_lio_file_ = false;
+  bool save_all_pcd_ = true;
+  bool save_odo_file_ = true;
   bool is_first_pos_= true;
+  V3D last_vio_pos_{0,0,0};
   void WriteVioProjectionDataToFile(cv::Mat const& img_origin);
   void WriteLioProjectionDataToFile();
 };

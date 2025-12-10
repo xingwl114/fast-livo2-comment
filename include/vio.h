@@ -1,4 +1,4 @@
-/* 
+/*
 This file is part of FAST-LIVO2: Fast, Direct LiDAR-Inertial-Visual Odometry.
 
 Developer: Chunran Zheng <zhengcr@connect.hku.hk>
@@ -22,6 +22,7 @@ which is included as part of this source code package.
 #include <vikit/robust_cost.h>
 #include <vikit/vision.h>
 #include <vikit/pinhole_camera.h>
+#include <malloc.h>
 
 struct SubSparseMap
 {
@@ -29,7 +30,7 @@ struct SubSparseMap
   vector<float> errors;
   vector<vector<float>> warp_patch;
   vector<int> search_levels;
-  vector<VisualPoint *> voxel_points;
+  vector<std::shared_ptr<VisualPoint>> voxel_points;
   vector<double> inv_expo_list;
   vector<pointWithVar> add_from_voxel_map;
 
@@ -68,15 +69,19 @@ public:
 class VOXEL_POINTS
 {
 public:
-  std::vector<VisualPoint *> voxel_points;
+  std::vector<std::shared_ptr<VisualPoint>> voxel_points;
   int count;
   VOXEL_POINTS(int num) : count(num) {}
-  ~VOXEL_POINTS() 
-  { 
-    for (VisualPoint* vp : voxel_points) 
-    {
-      if (vp != nullptr) { delete vp; vp = nullptr; }
-    }
+  ~VOXEL_POINTS()
+  {
+    // for (std::shared_ptr<VisualPoint>vp : voxel_points)
+    // {
+    //   if (vp != nullptr)
+    //   {
+    //     delete vp;
+    //     vp = nullptr;
+    //   }
+    // }
   }
 };
 
@@ -107,7 +112,7 @@ public:
   int max_iterations, total_points;
 
   double img_point_cov, outlier_threshold, ncc_thre;
-  
+
   SubSparseMap *visual_submap;
   std::vector<std::vector<V3D>> rays_with_sample_points;
 
@@ -123,13 +128,24 @@ public:
   MatrixXd K, H_sub_inv;
 
   ofstream fout_camera, fout_colmap;
-  unordered_map<VOXEL_LOCATION, VOXEL_POINTS *> feat_map;
-  unordered_map<VOXEL_LOCATION, int> sub_feat_map; 
+  // unordered_map<VOXEL_LOCATION, std::shared_ptr<VOXEL_POINTS>> feat_map;
+  unordered_map<VOXEL_LOCATION, int> sub_feat_map;
   unordered_map<int, Warp *> warp_map;
-  vector<VisualPoint *> retrieve_voxel_points;
+  vector<std::shared_ptr<VisualPoint>> retrieve_voxel_points;
   vector<pointWithVar> append_voxel_points;
   FramePtr new_frame_;
   cv::Mat img_cp, img_rgb, img_test;
+
+  // 1. VOXEL_LOCATION 到 VOXEL_POINTS* 的哈希表（用于快速查找）
+  // 映射：体素位置 -> 列表迭代器
+  // 存储迭代器而非原始指针，便于O(1)移动和删除。
+  std::unordered_map<VOXEL_LOCATION, std::list<std::pair<VOXEL_LOCATION, std::unique_ptr<VOXEL_POINTS>>>::iterator> feat_map_lookup_;
+  // 2. LRU 链表（用于管理访问顺序）
+  // 存储：(体素位置, 体素指针)
+  // 头部是最近访问，尾部是最久未访问。
+  std::list<std::pair<VOXEL_LOCATION, std::unique_ptr<VOXEL_POINTS>>> feat_map;
+  // 3. 最大体素数量限制（可配置）
+  const size_t MAX_VOXEL_NUM = 5000; // 例如，设置为5000个体素
 
   enum CellType
   {
@@ -138,12 +154,15 @@ public:
     TYPE_UNKNOWN
   };
 
+  using VoxelMapType = std::list<std::pair<VOXEL_LOCATION, std::shared_ptr<VoxelOctoTree>>>;
+  using VoxelMapLookUpType = std::unordered_map<VOXEL_LOCATION, std::list<std::pair<VOXEL_LOCATION, std::shared_ptr<VoxelOctoTree>>>::iterator>;
+
   VIOManager();
   ~VIOManager();
   void updateStateInverse(cv::Mat img, int level);
   void updateState(cv::Mat img, int level);
-  void processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &feat_map, double img_time);
-  void retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &pg, const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map);
+  void processFrame(cv::Mat &img, vector<pointWithVar> &pg, const VoxelMapType &feat_map, VoxelMapLookUpType const &feat_map_lookup, double img_time);
+  void retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &pg, const VoxelMapType &plane_map, const VoxelMapLookUpType& plane_map_lookup);
   void generateVisualMapPoints(cv::Mat img, vector<pointWithVar> &pg);
   void setImuToLidarExtrinsic(const V3D &transl, const M3D &rot);
   void setLidarToCameraExtrinsic(vector<double> &R, vector<double> &P);
@@ -154,29 +173,29 @@ public:
   void resetGrid();
   void updateVisualMapPoints(cv::Mat img);
   void getWarpMatrixAffine(const vk::AbstractCamera &cam, const Vector2d &px_ref, const Vector3d &f_ref, const double depth_ref, const SE3 &T_cur_ref,
-                           const int level_ref, 
+                           const int level_ref,
                            const int pyramid_level, const int halfpatch_size, Matrix2d &A_cur_ref);
   void getWarpMatrixAffineHomography(const vk::AbstractCamera &cam, const V2D &px_ref,
                                      const V3D &xyz_ref, const V3D &normal_ref, const SE3 &T_cur_ref, const int level_ref, Matrix2d &A_cur_ref);
   void warpAffine(const Matrix2d &A_cur_ref, const cv::Mat &img_ref, const Vector2d &px_ref, const int level_ref, const int search_level,
                   const int pyramid_level, const int halfpatch_size, float *patch);
-  void insertPointIntoVoxelMap(VisualPoint *pt_new);
+  void insertPointIntoVoxelMap(std::shared_ptr<VisualPoint> pt_new);
   void plotTrackedPoints();
   void updateFrameState(StatesGroup state);
-  void projectPatchFromRefToCur(const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map);
-  void updateReferencePatch(const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map);
+  void projectPatchFromRefToCur(const VoxelMapType &plane_map);
+  void updateReferencePatch(const VoxelMapType &plane_map, const VoxelMapLookUpType &plane_map_lookup);
   void precomputeReferencePatches(int level);
   void dumpDataForColmap();
   double calculateNCC(float *ref_patch, float *cur_patch, int patch_size);
   int getBestSearchLevel(const Matrix2d &A_cur_ref, const int max_level);
   V3F getInterpolatedPixel(cv::Mat img, V2D pc);
-  
+
   // void resetRvizDisplay();
-  // deque<VisualPoint *> map_cur_frame;
-  // deque<VisualPoint *> sub_map_ray;
-  // deque<VisualPoint *> sub_map_ray_fov;
-  // deque<VisualPoint *> visual_sub_map_cur;
-  // deque<VisualPoint *> visual_converged_point;
+  // deque<std::shared_ptr<VisualPoint>> map_cur_frame;
+  // deque<std::shared_ptr<VisualPoint>> sub_map_ray;
+  // deque<std::shared_ptr<VisualPoint>> sub_map_ray_fov;
+  // deque<std::shared_ptr<VisualPoint>> visual_sub_map_cur;
+  // deque<std::shared_ptr<VisualPoint>> visual_converged_point;
   // std::vector<std::vector<V3D>> sample_points;
 
   // PointCloudXYZI::Ptr pg_down;

@@ -1,4 +1,4 @@
-/* 
+/*
 This file is part of FAST-LIVO2: Fast, Direct LiDAR-Inertial-Visual Odometry.
 
 Developer: Chunran Zheng <zhengcr@connect.hku.hk>
@@ -26,6 +26,7 @@ which is included as part of this source code package.
 #include <unordered_map>
 #include <visualization_msgs/Marker.h>
 #include <visualization_msgs/MarkerArray.h>
+#include <malloc.h>
 
 #define VOXELMAP_HASH_P 116101
 #define VOXELMAP_MAX_N 10000000000
@@ -106,15 +107,16 @@ public:
 // Hash value
 namespace std
 {
-template <> struct hash<VOXEL_LOCATION>
-{
-  int64_t operator()(const VOXEL_LOCATION &s) const
+  template <>
+  struct hash<VOXEL_LOCATION>
   {
-    using std::hash;
-    using std::size_t;
-    return ((((s.z) * VOXELMAP_HASH_P) % VOXELMAP_MAX_N + (s.y)) * VOXELMAP_HASH_P) % VOXELMAP_MAX_N + (s.x);
-  }
-};
+    int64_t operator()(const VOXEL_LOCATION &s) const
+    {
+      using std::hash;
+      using std::size_t;
+      return ((((s.z) * VOXELMAP_HASH_P) % VOXELMAP_MAX_N + (s.y)) * VOXELMAP_HASH_P) % VOXELMAP_MAX_N + (s.x);
+    }
+  };
 } // namespace std
 
 struct DS_POINT
@@ -132,10 +134,10 @@ class VoxelOctoTree
 public:
   VoxelOctoTree() = default;
   std::vector<pointWithVar> temp_points_;
-  VoxelPlane *plane_ptr_;
+  std::shared_ptr<VoxelPlane> plane_ptr_;
   int layer_;
   int octo_state_; // 0 is end of tree, 1 is not
-  VoxelOctoTree *leaves_[8];
+  std::shared_ptr<VoxelOctoTree> leaves_[8];
   double voxel_center_[3]; // x, y, z
   std::vector<int> layer_init_num_;
   float quater_length_;
@@ -162,18 +164,18 @@ public:
     {
       leaves_[i] = nullptr;
     }
-    plane_ptr_ = new VoxelPlane;
+    plane_ptr_ = std::make_shared<VoxelPlane>();
   }
 
   ~VoxelOctoTree()
   {
-    for (int i = 0; i < 8; i++)
-    {
-      delete leaves_[i];
-    }
-    delete plane_ptr_;
+    // for (int i = 0; i < 8; i++)
+    // {
+    //   delete leaves_[i];
+    // }
+    // delete plane_ptr_;
   }
-  void init_plane(const std::vector<pointWithVar> &points, VoxelPlane *plane);
+  void init_plane(const std::vector<pointWithVar> &points, std::shared_ptr<VoxelPlane> plane);
   void init_octo_tree();
   void cut_octo_tree();
   void UpdateOctoTree(const pointWithVar &pv);
@@ -191,7 +193,16 @@ public:
   VoxelMapConfig config_setting_;
   int current_frame_id_ = 0;
   ros::Publisher voxel_map_pub_;
-  std::unordered_map<VOXEL_LOCATION, VoxelOctoTree *> voxel_map_;
+  // std::unordered_map<VOXEL_LOCATION, std::shared_ptr<VoxelOctoTree>> voxel_map_;
+
+  // 1. LRU 链表 (std::list)：用于存储访问顺序。
+  // 存储 (体素位置, 体素指针)
+  std::list<std::pair<VOXEL_LOCATION, std::shared_ptr<VoxelOctoTree>>> voxel_map_;
+  // 2. 查找表 (std::unordered_map)：用于快速查找和获取链表迭代器。
+  // 映射：体素位置 -> 列表节点的迭代器
+  std::unordered_map<VOXEL_LOCATION, std::list<std::pair<VOXEL_LOCATION, std::shared_ptr<VoxelOctoTree>>>::iterator> voxel_map_lookup_;
+  // 3. 最大体素数量限制
+  const size_t MAX_VOXEL_NUM = 100000;
 
   PointCloudXYZI::Ptr feats_undistort_;
   PointCloudXYZI::Ptr feats_down_body_;
@@ -206,7 +217,7 @@ public:
   StatesGroup state_;
   V3D position_last_;
 
-  V3D last_slide_position = {0,0,0};
+  V3D last_slide_position = {0, 0, 0};
 
   geometry_msgs::Quaternion geoQuat_;
 
@@ -217,7 +228,7 @@ public:
   std::vector<pointWithVar> pv_list_;
   std::vector<PointToPlane> ptpl_list_;
 
-  VoxelMapManager(VoxelMapConfig &config_setting, std::unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &voxel_map)
+  VoxelMapManager(VoxelMapConfig &config_setting, std::list<std::pair<VOXEL_LOCATION, std::shared_ptr<VoxelOctoTree>>> &voxel_map)
       : config_setting_(config_setting), voxel_map_(voxel_map)
   {
     current_frame_id_ = 0;
@@ -237,16 +248,16 @@ public:
 
   void BuildResidualListOMP(std::vector<pointWithVar> &pv_list, std::vector<PointToPlane> &ptpl_list);
 
-  void build_single_residual(pointWithVar &pv, const VoxelOctoTree *current_octo, const int current_layer, bool &is_sucess, double &prob,
+  void build_single_residual(pointWithVar &pv, const VoxelOctoTree* current_octo, const int current_layer, bool &is_sucess, double &prob,
                              PointToPlane &single_ptpl);
 
   void pubVoxelMap();
 
   void mapSliding();
-  void clearMemOutOfMap(const int& x_max,const int& x_min,const int& y_max,const int& y_min,const int& z_max,const int& z_min );
+  void clearMemOutOfMap(const int &x_max, const int &x_min, const int &y_max, const int &y_min, const int &z_max, const int &z_min);
 
 private:
-  void GetUpdatePlane(const VoxelOctoTree *current_octo, const int pub_max_voxel_layer, std::vector<VoxelPlane> &plane_list);
+  void GetUpdatePlane(const std::shared_ptr<VoxelOctoTree> current_octo, const int pub_max_voxel_layer, std::vector<VoxelPlane> &plane_list);
 
   void pubSinglePlane(visualization_msgs::MarkerArray &plane_pub, const std::string plane_ns, const VoxelPlane &single_plane, const float alpha,
                       const Eigen::Vector3d rgb);
