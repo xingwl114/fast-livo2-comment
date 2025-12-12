@@ -24,11 +24,11 @@ namespace fs = boost::filesystem;
 // ================= 配置参数 =================
 struct Config
 {
-    std::string dataset_path = "/data/20251111_145935_01";
-    std::string output_bag_path = "/data/20251111_145935_01/20251111_145935.bag";
+    std::string dataset_path = "/data/20251111_145935";
+    std::string output_bag_path = "/data/20251111_145935/20251111_145935.bag";
 
     std::string imu_txt = "imu.txt";
-    std::string image_txt = "image.txt";
+    std::string image_txt = "img.txt";
     std::string pcd_txt = "pcd.txt";
 
     std::string image_folder = "img";
@@ -203,7 +203,7 @@ public:
         for (const auto &fname : file_list)
         {
             double timestamp = getTimestampFromFilename(fname);
-            std::cout << "timestamp: " << std::to_string(timestamp) << '\n';
+            // std::cout << "timestamp: " << std::to_string(timestamp) << '\n';
             if (timestamp < 0)
             {
                 ++progress;

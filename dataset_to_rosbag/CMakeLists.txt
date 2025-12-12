@@ -30,7 +30,7 @@ include_directories(
 
 # 创建可执行文件
 add_executable(dataset_to_rosbag dataset_to_rosbag.cpp point_xyzit.h)
-add_executable(dynamic_projection dynamic_projection_d8_cv.cpp)
+add_executable(dynamic_projection dynamic_projection_d8_cv_new.cpp)
 
 
 # 链接库
