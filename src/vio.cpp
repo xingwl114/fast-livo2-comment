@@ -157,8 +157,8 @@ void VIOManager::initializeVIO()
   warp_len = patch_size_total * patch_pyrimid_level;
   border = (patch_size_half + 1) * (1 << patch_pyrimid_level);
 
-  retrieve_voxel_points.reserve(length);
-  append_voxel_points.reserve(length);
+  retrieve_visual_points_.reserve(length);
+  append_visual_points_.reserve(length);
 
   sub_feat_map.clear();
 }
@@ -171,24 +171,14 @@ void VIOManager::resetGrid()
   fill(update_flag.begin(), update_flag.end(), 0);
   fill(scan_value.begin(), scan_value.end(), 0.0f);
 
-  retrieve_voxel_points.clear();
-  retrieve_voxel_points.resize(length);
+  retrieve_visual_points_.clear();
+  retrieve_visual_points_.resize(length);
 
-  append_voxel_points.clear();
-  append_voxel_points.resize(length);
+  append_visual_points_.clear();
+  append_visual_points_.resize(length);
 
   total_points = 0;
 }
-
-// void VIOManager::resetRvizDisplay()
-// {
-// sub_map_ray.clear();
-// sub_map_ray_fov.clear();
-// visual_sub_map_cur.clear();
-// visual_converged_point.clear();
-// map_cur_frame.clear();
-// sample_points.clear();
-// }
 
 void VIOManager::computeProjectionJacobian(V3D p, MD(2, 3) & J)
 {
@@ -233,11 +223,11 @@ void VIOManager::getImagePatch(cv::Mat img, V2D pc, float *patch_tmp, int level)
 // void VIOManager::insertPointIntoVoxelMap(std::shared_ptr<VisualPoint>pt_new)
 // {
 //   V3D pt_w(pt_new->pos_[0], pt_new->pos_[1], pt_new->pos_[2]);
-//   double voxel_size = 0.5;
+//   double voxel_size_ = 0.5;
 //   float loc_xyz[3];
 //   for (int j = 0; j < 3; j++)
 //   {
-//     loc_xyz[j] = pt_w[j] / voxel_size;
+//     loc_xyz[j] = pt_w[j] / voxel_size_;
 //     if (loc_xyz[j] < 0)
 //     {
 //       loc_xyz[j] -= 1.0;
@@ -249,7 +239,7 @@ void VIOManager::getImagePatch(cv::Mat img, V2D pc, float *patch_tmp, int level)
 //   {
 //     // A. 如果该体素已经存在（之前有其他点落在这个格子里）
 //     // 直接将新点加入到该体素的点列表中
-//     iter->second->voxel_points.push_back(pt_new);
+//     iter->second->visual_points_.push_back(pt_new);
 //     iter->second->count++;
 //   }
 //   else
@@ -257,7 +247,7 @@ void VIOManager::getImagePatch(cv::Mat img, V2D pc, float *patch_tmp, int level)
 //     // B. 如果该体素不存在（这是一个新的空间区域）
 //     // 创建一个新的体素容器对象 (VOXEL_POINTS)
 //     std::shared_ptr<VOXEL_POINTS>ot = new VOXEL_POINTS(0);
-//     ot->voxel_points.push_back(pt_new);
+//     ot->visual_points_.push_back(pt_new);
 //     feat_map[position] = ot;
 //   }
 // }
@@ -266,17 +256,7 @@ void VIOManager::insertPointIntoVoxelMap(std::shared_ptr<VisualPoint> pt_new)
 {
   // 1. 计算体素位置 (与原代码相同)
   V3D pt_w(pt_new->pos_[0], pt_new->pos_[1], pt_new->pos_[2]);
-  double voxel_size = 0.5;
-  float loc_xyz[3];
-  for (int j = 0; j < 3; j++)
-  {
-    loc_xyz[j] = pt_w[j] / voxel_size;
-    if (loc_xyz[j] < 0)
-    {
-      loc_xyz[j] -= 1.0;
-    }
-  }
-  VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
+  VOXEL_LOCATION position = computeVoxelLocation(pt_w);
   // 在新的查找表 feat_map_lookup_ 中查找
   auto iter = feat_map_lookup_.find(position);
   if (iter != feat_map_lookup_.end())
@@ -289,7 +269,7 @@ void VIOManager::insertPointIntoVoxelMap(std::shared_ptr<VisualPoint> pt_new)
     feat_map.splice(feat_map.begin(), feat_map, iter->second);
     // A2. 获取体素指针并更新内容
     VOXEL_POINTS *voxel = iter->second->second.get();
-    voxel->voxel_points.push_back(pt_new);
+    voxel->visual_points_.push_back(pt_new);
     voxel->count++;
   }
   else
@@ -299,7 +279,7 @@ void VIOManager::insertPointIntoVoxelMap(std::shared_ptr<VisualPoint> pt_new)
     // ----------------------------------------------------
     // B1. 创建新的体素容器对象
     std::unique_ptr<VOXEL_POINTS> ot = std::make_unique<VOXEL_POINTS>(0);
-    ot->voxel_points.push_back(pt_new);
+    ot->visual_points_.push_back(pt_new);
     ot->count = 1;
     // B2. 插入到 LRU 链表头部
     feat_map.emplace_front(position, std::move(ot));
@@ -432,128 +412,94 @@ double VIOManager::calculateNCC(float *ref_patch, float *cur_patch, int patch_si
   return numerator / sqrt(demoniator1 * demoniator2 + 1e-10);
 }
 
-void VIOManager::retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &pg, const VoxelMapType &plane_map, const VoxelMapLookUpType &plane_map_lookup)
+void VIOManager::initializeRetrieval()
 {
-  if (feat_map.size() <= 0)
-    return;
-  double ts0 = omp_get_wtime();
-
-  // pg_down->reserve(feat_map.size());
-  // downSizeFilter.setInputCloud(pg);
-  // downSizeFilter.filter(*pg_down);
-
-  // resetRvizDisplay();
   visual_submap->reset();
-
-  // Controls whether to include the visual submap from the previous frame.
+  // 当前帧构成的视觉地图，只记录体素内的点数
   sub_feat_map.clear();
-
-  float voxel_size = 0.5;
-
+  //
   if (!normal_en)
     warp_map.clear();
+  // depth_img_存储每个像素的深度
+  depth_img_ = cv::Mat::zeros(height, width, CV_32FC1);
+}
 
-  cv::Mat depth_img = cv::Mat::zeros(height, width, CV_32FC1);
-  float *it = (float *)depth_img.data;
-
-  // float it[height * width] = {0.0};
-
-  // double t_insert, t_depth, t_position;
-  // t_insert=t_depth=t_position=0;
-
+VOXEL_LOCATION VIOManager::computeVoxelLocation(const V3D &point_w)
+{
   int loc_xyz[3];
+  for (int j = 0; j < 3; j++)
+  {
+    loc_xyz[j] = floor(point_w[j] / voxel_size_);
+    if (loc_xyz[j] < 0)
+    {
+      loc_xyz[j] -= 1.0;
+    }
+  }
+  return VOXEL_LOCATION(loc_xyz[0], loc_xyz[1], loc_xyz[2]);
+}
 
-  // printf("A0. initial depthmap: %.6lf \n", omp_get_wtime() - ts0);
-  // double ts1 = omp_get_wtime();
-
-  // printf("pg size: %zu \n", pg.size());
+void VIOManager::buildDepthImageAndInitializeSubmap(vector<pointWithVar> &pg)
+{
+  float *it = (float *)depth_img_.data;
   // 1 构建当前帧的深度图
   for (int i = 0; i < pg.size(); i++)
   {
-    // double t0 = omp_get_wtime();
-
     V3D pt_w = pg[i].point_w;
     // 计算体素坐标
-    for (int j = 0; j < 3; j++)
-    {
-      loc_xyz[j] = floor(pt_w[j] / voxel_size);
-      if (loc_xyz[j] < 0)
-      {
-        loc_xyz[j] -= 1.0;
-      }
-    }
-    VOXEL_LOCATION position(loc_xyz[0], loc_xyz[1], loc_xyz[2]);
-
-    // t_position += omp_get_wtime()-t0;
-    // double t1 = omp_get_wtime();
-
+    VOXEL_LOCATION position = computeVoxelLocation(pt_w);
     auto iter = sub_feat_map.find(position);
     if (iter == sub_feat_map.end())
     {
+      // 插入体素
       sub_feat_map[position] = 0;
     }
     else
     {
+      // 体素内点数初始化
       iter->second = 0;
     }
-
-    // t_insert += omp_get_wtime()-t1;
-    // double t2 = omp_get_wtime();
     // 转换到相机坐标系：pw->pc
     V3D pt_c(new_frame_->w2f(pt_w));
     // 深度大于0
     if (pt_c[2] > 0)
     {
       V2D px;
-      // px[0] = fx * pt_c[0]/pt_c[2] + cx;
-      // px[1] = fy * pt_c[1]/pt_c[2]+ cy;
       // 转换到图像坐标系
       px = new_frame_->cam_->world2cam(pt_c);
       // 判断是否在图像范围内
       if (new_frame_->cam_->isInFrame(px.cast<int>(), border))
       {
-        // cv::circle(img_cp, cv::Point2f(px[0], px[1]), 3, cv::Scalar(0, 0, 255), -1, 8);
-        // 对应的像素深度赋值
+        // depth_img_对应的像素深度赋值
         float depth = pt_c[2];
         int col = int(px[0]);
         int row = int(px[1]);
         it[width * row + col] = depth;
       }
     }
-    // t_depth += omp_get_wtime()-t2;
   }
+}
 
-  // imshow("depth_img", depth_img);
-  // printf("A1: %.6lf \n", omp_get_wtime() - ts1);
-  // printf("A11. calculate pt position: %.6lf \n", t_position);
-  // printf("A12. sub_postion.insert(position): %.6lf \n", t_insert);
-  // printf("A13. generate depth map: %.6lf \n", t_depth);
-  // printf("A. projection: %.6lf \n", omp_get_wtime() - ts0);
-
-  // double t1 = omp_get_wtime();
-  vector<VOXEL_LOCATION> DeleteKeyList;
-  // 从当前活跃地图中检索出能被当前帧看到的质量好的点，投影到2D网络，为后续的特征跟踪做准备
-  // 遍历所有体素
+void VIOManager::retrieveVisibleVoxelsFromGlobalMap(vector<VOXEL_LOCATION> &DeleteKeyList)
+{
+  // 2 从全局地图中检索出能被当前帧看到的质量好的点，投影到2D网络，为后续的特征跟踪做准备
   for (auto &iter : sub_feat_map)
   {
+    // 根据sub_feat_map中的体素坐标从feat_map中取数据
     VOXEL_LOCATION position = iter.first;
-
-    // double t4 = omp_get_wtime();
     auto corre_voxel = feat_map_lookup_.find(position);
-    // double t5 = omp_get_wtime();
-
     if (corre_voxel != feat_map_lookup_.end())
     {
       // LRU 提升：将该体素移动到链表头部 (最近访问)
       feat_map.splice(feat_map.begin(), feat_map, corre_voxel->second);
-
+      // 判断体素内的点是否在相机视场角fov内
       bool voxel_in_fov = false;
-      std::vector<std::shared_ptr<VisualPoint>> &voxel_points = corre_voxel->second->second->voxel_points;
-      int voxel_num = voxel_points.size();
+      // 取出feat_map中该体素内的所有视觉地图点
+      std::vector<std::shared_ptr<VisualPoint>> &visual_points = corre_voxel->second->second->visual_points_;
+      int pt_num = visual_points.size();
       // 遍历体素内所有点
-      for (int i = 0; i < voxel_num; i++)
+      for (int i = 0; i < pt_num; i++)
       {
-        std::shared_ptr<VisualPoint> pt = voxel_points[i];
+        std::shared_ptr<VisualPoint> pt = visual_points[i];
         // A. 存在性检查
         if (pt == nullptr)
           continue;
@@ -564,363 +510,353 @@ void VIOManager::retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &
         V3D dir(new_frame_->T_f_w_ * pt->pos_);
         if (dir[2] < 0)
           continue;
+        // C 此处为视场角判断，4个畸变参数通常不需要，5个畸变参数可能需要视场角判断
         // dir.normalize();
         // if (dir.dot(norm_vec) <= 0.17) continue; // 0.34 70 degree  0.17 80 degree 0.08 85 degree
-        // C. 视场角检查 (在图像内?)
+        // D. 像素坐标边界检查
         V2D pc(new_frame_->w2c(pt->pos_));
         if (new_frame_->cam_->isInFrame(pc.cast<int>(), border))
         {
-          // cv::circle(img_cp, cv::Point2f(pc[0], pc[1]), 3, cv::Scalar(0, 255, 255), -1, 8);
           voxel_in_fov = true;
           int index = static_cast<int>(pc[1] / grid_size) * grid_n_width + static_cast<int>(pc[0] / grid_size);
-          grid_num[index] = TYPE_MAP; // 标记该网格被地图点占据
+          // 标记该网格被地图点占据
+          grid_num[index] = TYPE_MAP;
           Vector3d obs_vec(new_frame_->pos() - pt->pos_);
-          float cur_dist = obs_vec.norm(); // 计算点到相机的距离
-          if (cur_dist <= map_dist[index]) // 谁近选谁 (Z-Buffer 逻辑)
+          // 计算点到相机的距离
+          float cur_dist = obs_vec.norm();
+          // 谁近选谁
+          if (cur_dist <= map_dist[index])
           {
             map_dist[index] = cur_dist;
-            retrieve_voxel_points[index] = pt;
+            retrieve_visual_points_[index] = pt;
           }
         }
       }
       if (!voxel_in_fov)
       {
+        // 记录不在相机视场角内的体素坐标，后续会从sub_feat_map中删除该坐标
         DeleteKeyList.push_back(position);
       }
     }
   }
+}
+
+void VIOManager::performRayCasting(const VoxelMapLookUpType &plane_map_lookup)
+{
+  int loc_xyz[3];
+  for (int i = 0; i < length; i++)
+  {
+    if (grid_num[i] == TYPE_MAP || border_flag[i] == 1)
+      continue;
+    for (const auto &it : rays_with_sample_points[i])
+    {
+      V3D sample_point_w = new_frame_->f2w(it);
+      for (int j = 0; j < 3; j++)
+      {
+        loc_xyz[j] = floor(sample_point_w[j] / voxel_size_);
+        if (loc_xyz[j] < 0)
+        {
+          loc_xyz[j] -= 1.0;
+        }
+      }
+
+      VOXEL_LOCATION sample_pos(loc_xyz[0], loc_xyz[1], loc_xyz[2]);
+
+      auto corre_sub_feat_map = sub_feat_map.find(sample_pos);
+      if (corre_sub_feat_map != sub_feat_map.end())
+        break;
+
+      auto corre_feat_map = feat_map_lookup_.find(sample_pos);
+      if (corre_feat_map != feat_map_lookup_.end())
+      {
+        // LRU 提升：将该体素移动到链表头部 (最近访问)
+        feat_map.splice(feat_map.begin(), feat_map, corre_feat_map->second);
+
+        bool voxel_in_fov = false;
+
+        std::vector<std::shared_ptr<VisualPoint>> visual_points = corre_feat_map->second->second->visual_points_;
+        int voxel_num = visual_points.size();
+        if (voxel_num == 0)
+          continue;
+
+        for (int j = 0; j < voxel_num; j++)
+        {
+          std::shared_ptr<VisualPoint> pt = visual_points[j];
+
+          if (pt == nullptr)
+            continue;
+          if (pt->obs_.size() == 0)
+            continue;
+          V3D norm_vec(new_frame_->T_f_w_.rotation_matrix() * pt->normal_);
+          V3D dir(new_frame_->T_f_w_ * pt->pos_);
+          if (dir[2] < 0)
+            continue;
+          dir.normalize();
+          // if (dir.dot(norm_vec) <= 0.17) continue; // 0.34 70 degree 0.17 80 degree 0.08 85 degree
+          V2D pc(new_frame_->w2c(pt->pos_));
+
+          if (new_frame_->cam_->isInFrame(pc.cast<int>(), border))
+          {
+            voxel_in_fov = true;
+            int index = static_cast<int>(pc[1] / grid_size) * grid_n_width + static_cast<int>(pc[0] / grid_size);
+            grid_num[index] = TYPE_MAP;
+            Vector3d obs_vec(new_frame_->pos() - pt->pos_);
+            float cur_dist = obs_vec.norm();
+            if (cur_dist <= map_dist[index])
+            {
+              map_dist[index] = cur_dist;
+              retrieve_visual_points_[index] = pt;
+            }
+          }
+        }
+        if (voxel_in_fov)
+          sub_feat_map[sample_pos] = 0;
+        break;
+      }
+      else
+      {
+        VOXEL_LOCATION sample_pos(loc_xyz[0], loc_xyz[1], loc_xyz[2]);
+        auto iter = plane_map_lookup.find(sample_pos);
+        if (iter != plane_map_lookup.end())
+        {
+          VoxelOctoTree *current_octo;
+          current_octo = iter->second->second->find_correspond(sample_point_w);
+          if (current_octo->plane_ptr_->is_plane_)
+          {
+            pointWithVar plane_center;
+            VoxelPlane &plane = *current_octo->plane_ptr_;
+            plane_center.point_w = plane.center_;
+            plane_center.normal = plane.normal_;
+            visual_submap->add_from_voxel_map.push_back(plane_center);
+            break;
+          }
+        }
+      }
+    }
+  }
+}
+
+bool VIOManager::checkDepthContinuity(const shared_ptr<VisualPoint> &pt)
+{
+  if (!pt->is_normal_initialized_)
+    return false;
+  V2D pc(new_frame_->w2c(pt->pos_));
+  V3D pt_cam(new_frame_->w2f(pt->pos_));
+  float *depth_data = (float *)depth_img_.data;
+  for (int u = -patch_size_half; u <= patch_size_half; u++)
+  {
+    for (int v = -patch_size_half; v <= patch_size_half; v++)
+    {
+      if (u == 0 && v == 0)
+        continue;
+      float depth = depth_data[width * (v + int(pc[1])) + u + int(pc[0])];
+      if (depth == 0.)
+        continue;
+      double delta_dist = abs(pt_cam[2] - depth);
+      if (delta_dist > 0.5)
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool VIOManager::selectBestReferenceFrameByPhotometricError(const shared_ptr<VisualPoint> &pt,
+                                                            Feature *&ref_ftr)
+{
+  float phtometric_errors_min = numeric_limits<float>::max();
+
+  for (auto it = pt->obs_.begin(), ite = pt->obs_.end(); it != ite; ++it)
+  {
+    Feature *ref_patch_temp = *it;
+    float *patch_temp = ref_patch_temp->patch_;
+    float phtometric_errors = 0.0;
+    int count = 0;
+
+    for (auto itm = pt->obs_.begin(), itme = pt->obs_.end(); itm != itme; ++itm)
+    {
+      if ((*itm)->id_ == ref_patch_temp->id_)
+        continue;
+
+      float *patch_cache = (*itm)->patch_;
+      for (int ind = 0; ind < patch_size_total; ind++)
+      {
+        phtometric_errors += (patch_temp[ind] - patch_cache[ind]) *
+                             (patch_temp[ind] - patch_cache[ind]);
+      }
+      count++;
+    }
+
+    phtometric_errors = phtometric_errors / count;
+
+    if (phtometric_errors < phtometric_errors_min)
+    {
+      phtometric_errors_min = phtometric_errors;
+      ref_ftr = ref_patch_temp;
+    }
+  }
+
+  pt->ref_patch = ref_ftr;
+  pt->has_ref_patch_ = true;
+  return true;
+}
+
+void VIOManager::performFineFilteringAndCollectPoints(const cv::Mat &img)
+{
+  float *it = (float *)depth_img_.data;
+  for (int i = 0; i < length; i++)
+  {
+    // 检查这个格子有没有被占
+    if (grid_num[i] != TYPE_MAP)
+    {
+      continue;
+    }
+    // 取出栅格内的视觉地图点
+    std::shared_ptr<VisualPoint> pt = retrieve_visual_points_[i];
+    V2D pc(new_frame_->w2c(pt->pos_));
+    // 如果深度不连续，跳过该点
+    if (checkDepthContinuity(pt))
+      continue;
+    //
+    Feature *ref_ftr;
+    std::vector<float> patch_wrap(warp_len);
+    int search_level;
+    Matrix2d A_cur_ref_zero;
+    if (normal_en)
+    {
+      float phtometric_errors_min = std::numeric_limits<float>::max();
+      // 选取最佳参考图像块：只有一次观测
+      if (pt->obs_.size() == 1)
+      {
+        ref_ftr = *pt->obs_.begin();
+        pt->ref_patch = ref_ftr;
+        pt->has_ref_patch_ = true;
+      }
+      else if (!pt->has_ref_patch_)
+      {
+        // 多次观测且没有参考图像块
+        selectBestReferenceFrameByPhotometricError(pt, ref_ftr);
+      }
+      else
+      {
+        // 多次观测且有参考图像块，设置ref_ftr为改点的ref_patch
+        ref_ftr = pt->ref_patch;
+      }
+    }
+    else
+    {
+      if (!pt->getCloseViewObs(new_frame_->pos(), ref_ftr, pc))
+        continue;
+    }
+
+    if (normal_en)
+    {
+      // 1. 计算参考帧下的法向量
+      V3D norm_vec = (ref_ftr->T_f_w_.rotation_matrix() * pt->normal_).normalized();
+      // 2. 计算参考帧下的 3D 点坐标
+      V3D pf(ref_ftr->T_f_w_ * pt->pos_);
+      // 通过2个向量计算是否在相机视场角内，但是还不清楚这2个向量的含义
+      // V3D pf_norm = pf.normalized();
+      // double cos_theta = norm_vec.dot(pf_norm);
+      // if(cos_theta < 0) norm_vec = -norm_vec;
+      // if (abs(cos_theta) < 0.08) continue; // 0.5 60 degree 0.34 70 degree 0.17 80 degree 0.08 85 degree
+      // 计算相对位姿
+      SE3 T_cur_ref = new_frame_->T_f_w_ * ref_ftr->T_f_w_.inverse();
+      // 计算单应性仿射变换矩阵
+      getWarpMatrixAffineHomography(*cam, ref_ftr->px_, pf, norm_vec, T_cur_ref, 0, A_cur_ref_zero);
+      // 确定最佳搜索层级
+      search_level = getBestSearchLevel(A_cur_ref_zero, 2);
+    }
+    else
+    {
+      auto iter_warp = warp_map.find(ref_ftr->id_);
+      if (iter_warp != warp_map.end())
+      {
+        search_level = iter_warp->second->search_level;
+        A_cur_ref_zero = iter_warp->second->A_cur_ref;
+      }
+      else
+      {
+        getWarpMatrixAffine(*cam, ref_ftr->px_, ref_ftr->f_, (ref_ftr->pos() - pt->pos_).norm(), new_frame_->T_f_w_ * ref_ftr->T_f_w_.inverse(),
+                            ref_ftr->level_, 0, patch_size_half, A_cur_ref_zero);
+
+        search_level = getBestSearchLevel(A_cur_ref_zero, 2);
+
+        Warp *ot = new Warp(search_level, A_cur_ref_zero);
+        warp_map[ref_ftr->id_] = ot;
+      }
+    }
+    // 仿射变换——“修图”:利用之前计算好的仿射变换矩阵，进行旋转、拉伸、错切等变换
+    for (int pyramid_level = 0; pyramid_level <= patch_pyrimid_level - 1; pyramid_level++)
+    {
+      warpAffine(A_cur_ref_zero, ref_ftr->img_, ref_ftr->px_, ref_ftr->level_, search_level, pyramid_level, patch_size_half, patch_wrap.data());
+    }
+    // 在当前帧图像 img 的预测位置 pc 处，直接扣取原始像素值，目的：获取观测值
+    getImagePatch(img, pc, patch_buffer.data(), 0);
+    // 计算光度误差
+    float error = 0.0;
+    for (int ind = 0; ind < patch_size_total; ind++)
+    {
+      error += (ref_ftr->inv_expo_time_ * patch_wrap[ind] - state->inv_expo_time * patch_buffer[ind]) *
+               (ref_ftr->inv_expo_time_ * patch_wrap[ind] - state->inv_expo_time * patch_buffer[ind]);
+    }
+
+    if (ncc_en)
+    {
+      double ncc = calculateNCC(patch_wrap.data(), patch_buffer.data(), patch_size_total);
+      if (ncc < ncc_thre)
+      {
+        // grid_num[i] = TYPE_UNKNOWN;
+        continue;
+      }
+    }
+
+    if (error > outlier_threshold * patch_size_total)
+      continue;
+
+    // 光度误差太大，跳过
+    visual_submap->visual_points_.push_back(pt);
+    visual_submap->propa_errors.push_back(error);
+    visual_submap->search_levels.push_back(search_level);
+    visual_submap->errors.push_back(error);
+    visual_submap->warp_patch.push_back(patch_wrap);
+    visual_submap->inv_expo_list.push_back(ref_ftr->inv_expo_time_);
+  }
+}
+
+void VIOManager::retrieveFromVisualSparseMap(const cv::Mat &img, vector<pointWithVar> &pg, const VoxelMapLookUpType &voxel_map_lookup)
+{
+  if (feat_map.size() <= 0)
+    return;
+  double ts0 = omp_get_wtime();
+
+  initializeRetrieval();
+
+  // 1. 构建当前帧的深度图并初始化局部体素地图
+  buildDepthImageAndInitializeSubmap(pg);
+
+  // 2. 从全局地图中检索可见的体素
+  vector<VOXEL_LOCATION> DeleteKeyList;
+  retrieveVisibleVoxelsFromGlobalMap(DeleteKeyList);
 
   // RayCasting Module
   // 3 光线投影筛选：未用到
   if (raycast_en)
   {
-    for (int i = 0; i < length; i++)
-    {
-      if (grid_num[i] == TYPE_MAP || border_flag[i] == 1)
-        continue;
-
-      // int row = static_cast<int>(i / grid_n_width) * grid_size + grid_size /
-      // 2; int col = (i - static_cast<int>(i / grid_n_width) * grid_n_width) *
-      // grid_size + grid_size / 2;
-
-      // cv::circle(img_cp, cv::Point2f(col, row), 3, cv::Scalar(255, 255, 0),
-      // -1, 8);
-
-      // vector<V3D> sample_points_temp;
-      // bool add_sample = false;
-
-      for (const auto &it : rays_with_sample_points[i])
-      {
-        V3D sample_point_w = new_frame_->f2w(it);
-        // sample_points_temp.push_back(sample_point_w);
-
-        for (int j = 0; j < 3; j++)
-        {
-          loc_xyz[j] = floor(sample_point_w[j] / voxel_size);
-          if (loc_xyz[j] < 0)
-          {
-            loc_xyz[j] -= 1.0;
-          }
-        }
-
-        VOXEL_LOCATION sample_pos(loc_xyz[0], loc_xyz[1], loc_xyz[2]);
-
-        auto corre_sub_feat_map = sub_feat_map.find(sample_pos);
-        if (corre_sub_feat_map != sub_feat_map.end())
-          break;
-
-        auto corre_feat_map = feat_map_lookup_.find(sample_pos);
-        if (corre_feat_map != feat_map_lookup_.end())
-        {
-          // LRU 提升：将该体素移动到链表头部 (最近访问)
-          feat_map.splice(feat_map.begin(), feat_map, corre_feat_map->second);
-
-          bool voxel_in_fov = false;
-
-          std::vector<std::shared_ptr<VisualPoint>> &voxel_points = corre_feat_map->second->second->voxel_points;
-          int voxel_num = voxel_points.size();
-          if (voxel_num == 0)
-            continue;
-
-          for (int j = 0; j < voxel_num; j++)
-          {
-            std::shared_ptr<VisualPoint> pt = voxel_points[j];
-
-            if (pt == nullptr)
-              continue;
-            if (pt->obs_.size() == 0)
-              continue;
-
-            // sub_map_ray.push_back(pt); // cloud_visual_sub_map
-            // add_sample = true;
-
-            V3D norm_vec(new_frame_->T_f_w_.rotation_matrix() * pt->normal_);
-            V3D dir(new_frame_->T_f_w_ * pt->pos_);
-            if (dir[2] < 0)
-              continue;
-            dir.normalize();
-            // if (dir.dot(norm_vec) <= 0.17) continue; // 0.34 70 degree 0.17 80 degree 0.08 85 degree
-
-            V2D pc(new_frame_->w2c(pt->pos_));
-
-            if (new_frame_->cam_->isInFrame(pc.cast<int>(), border))
-            {
-              // cv::circle(img_cp, cv::Point2f(pc[0], pc[1]), 3, cv::Scalar(255, 255, 0), -1, 8);
-              // sub_map_ray_fov.push_back(pt);
-
-              voxel_in_fov = true;
-              int index = static_cast<int>(pc[1] / grid_size) * grid_n_width + static_cast<int>(pc[0] / grid_size);
-              grid_num[index] = TYPE_MAP;
-              Vector3d obs_vec(new_frame_->pos() - pt->pos_);
-
-              float cur_dist = obs_vec.norm();
-
-              if (cur_dist <= map_dist[index])
-              {
-                map_dist[index] = cur_dist;
-                retrieve_voxel_points[index] = pt;
-              }
-            }
-          }
-
-          if (voxel_in_fov)
-            sub_feat_map[sample_pos] = 0;
-          break;
-        }
-        else
-        {
-          VOXEL_LOCATION sample_pos(loc_xyz[0], loc_xyz[1], loc_xyz[2]);
-          auto iter = plane_map_lookup.find(sample_pos);
-          if (iter != plane_map_lookup.end())
-          {
-            VoxelOctoTree *current_octo;
-            current_octo = iter->second->second->find_correspond(sample_point_w);
-            if (current_octo->plane_ptr_->is_plane_)
-            {
-              pointWithVar plane_center;
-              VoxelPlane &plane = *current_octo->plane_ptr_;
-              plane_center.point_w = plane.center_;
-              plane_center.normal = plane.normal_;
-              visual_submap->add_from_voxel_map.push_back(plane_center);
-              break;
-            }
-          }
-        }
-      }
-      // if(add_sample) sample_points.push_back(sample_points_temp);
-    }
+    performRayCasting(voxel_map_lookup);
   }
 
+  // 从sub_feat_map中删除不在相机视场角内的体素坐标
   for (auto &key : DeleteKeyList)
   {
     sub_feat_map.erase(key);
   }
 
-  // double t2 = omp_get_wtime();
+  // 4 精细筛选：遍历每个图像栅格,length是二维栅格总数
+  performFineFilteringAndCollectPoints(img);
 
-  // cout<<"B. feat_map.find: "<<t2-t1<<endl;
-
-  // double t_2, t_3, t_4, t_5;
-  // t_2=t_3=t_4=t_5=0;
-  // 4 精细筛选：遍历每个图像栅格
-  for (int i = 0; i < length; i++)
-  {
-    // 检查这个格子有没有被占
-    if (grid_num[i] == TYPE_MAP)
-    {
-      // double t_1 = omp_get_wtime();
-
-      std::shared_ptr<VisualPoint> pt = retrieve_voxel_points[i];
-      // visual_sub_map_cur.push_back(pt); // before
-
-      V2D pc(new_frame_->w2c(pt->pos_));
-
-      // cv::circle(img_cp, cv::Point2f(pc[0], pc[1]), 3, cv::Scalar(0, 0, 255), -1, 8); // Green Sparse Align tracked
-
-      V3D pt_cam(new_frame_->w2f(pt->pos_));
-      bool depth_continous = false;
-      // 遍历周围像素获取深度，分析深度是否连续
-      for (int u = -patch_size_half; u <= patch_size_half; u++)
-      {
-        for (int v = -patch_size_half; v <= patch_size_half; v++)
-        {
-          if (u == 0 && v == 0)
-            continue;
-
-          float depth = it[width * (v + int(pc[1])) + u + int(pc[0])];
-
-          if (depth == 0.)
-            continue;
-
-          double delta_dist = abs(pt_cam[2] - depth);
-          if (delta_dist > 0.5)
-          {
-            depth_continous = true;
-            break;
-          }
-        }
-        if (depth_continous)
-          break;
-      }
-      // 如果深度不连续，跳过该点
-      if (depth_continous)
-        continue;
-
-      // t_2 += omp_get_wtime() - t_1;
-
-      // t_1 = omp_get_wtime();
-      Feature *ref_ftr;
-      std::vector<float> patch_wrap(warp_len);
-
-      int search_level;
-      Matrix2d A_cur_ref_zero;
-
-      if (!pt->is_normal_initialized_)
-        continue;
-      if (normal_en)
-      {
-        float phtometric_errors_min = std::numeric_limits<float>::max();
-        // 选取最佳参考块：只有一次观测
-        if (pt->obs_.size() == 1)
-        {
-          ref_ftr = *pt->obs_.begin();
-          pt->ref_patch = ref_ftr;
-          pt->has_ref_patch_ = true;
-        }
-        else if (!pt->has_ref_patch_)
-        {
-          // 选取最佳参考帧：多次观测
-          for (auto it = pt->obs_.begin(), ite = pt->obs_.end(); it != ite; ++it)
-          {
-            Feature *ref_patch_temp = *it;
-            float *patch_temp = ref_patch_temp->patch_;
-            float phtometric_errors = 0.0;
-            int count = 0;
-            // 遍历所有历史观测
-            for (auto itm = pt->obs_.begin(), itme = pt->obs_.end(); itm != itme; ++itm)
-            {
-              if ((*itm)->id_ == ref_patch_temp->id_)
-                continue;
-              float *patch_cache = (*itm)->patch_;
-              // 计算图像块两两之间的光度误差
-              for (int ind = 0; ind < patch_size_total; ind++)
-              {
-                phtometric_errors += (patch_temp[ind] - patch_cache[ind]) * (patch_temp[ind] - patch_cache[ind]);
-              }
-              count++;
-            }
-            phtometric_errors = phtometric_errors / count;
-            // 选择平均光度误差最小的作为参考帧
-            if (phtometric_errors < phtometric_errors_min)
-            {
-              phtometric_errors_min = phtometric_errors;
-              ref_ftr = ref_patch_temp;
-            }
-          }
-          pt->ref_patch = ref_ftr;
-          pt->has_ref_patch_ = true;
-        }
-        else
-        {
-          ref_ftr = pt->ref_patch;
-        }
-      }
-      else
-      {
-        if (!pt->getCloseViewObs(new_frame_->pos(), ref_ftr, pc))
-          continue;
-      }
-
-      if (normal_en)
-      {
-        // 1. 计算参考帧下的法向量
-        V3D norm_vec = (ref_ftr->T_f_w_.rotation_matrix() * pt->normal_).normalized();
-        // 2. 计算参考帧下的 3D 点坐标
-        V3D pf(ref_ftr->T_f_w_ * pt->pos_);
-        // V3D pf_norm = pf.normalized();
-
-        // double cos_theta = norm_vec.dot(pf_norm);
-        // if(cos_theta < 0) norm_vec = -norm_vec;
-        // if (abs(cos_theta) < 0.08) continue; // 0.5 60 degree 0.34 70 degree 0.17 80 degree 0.08 85 degree
-        // 计算相对位姿
-        SE3 T_cur_ref = new_frame_->T_f_w_ * ref_ftr->T_f_w_.inverse();
-        // 计算单应性仿射变换矩阵
-        /**cam: 相机内参。
-         * ref_ftr->px_: 参考帧上的像素坐标（Patch 中心）。
-         * pf: 参考帧下的 3D 点坐标（提供了深度信息）。
-         * norm_vec: 参考帧下的法向量（提供了平面朝向信息）。
-         * T_cur_ref: 两帧之间的相对运动。**/
-        getWarpMatrixAffineHomography(*cam, ref_ftr->px_, pf, norm_vec, T_cur_ref, 0, A_cur_ref_zero);
-        // 确定最佳搜索层级
-        search_level = getBestSearchLevel(A_cur_ref_zero, 2);
-      }
-      else
-      {
-        auto iter_warp = warp_map.find(ref_ftr->id_);
-        if (iter_warp != warp_map.end())
-        {
-          search_level = iter_warp->second->search_level;
-          A_cur_ref_zero = iter_warp->second->A_cur_ref;
-        }
-        else
-        {
-          getWarpMatrixAffine(*cam, ref_ftr->px_, ref_ftr->f_, (ref_ftr->pos() - pt->pos_).norm(), new_frame_->T_f_w_ * ref_ftr->T_f_w_.inverse(),
-                              ref_ftr->level_, 0, patch_size_half, A_cur_ref_zero);
-
-          search_level = getBestSearchLevel(A_cur_ref_zero, 2);
-
-          Warp *ot = new Warp(search_level, A_cur_ref_zero);
-          warp_map[ref_ftr->id_] = ot;
-        }
-      }
-      // t_4 += omp_get_wtime() - t_1;
-
-      // t_1 = omp_get_wtime();
-      // 仿射变换——“修图”:利用之前计算好的仿射变换矩阵，进行旋转、拉伸、错切等变换
-      for (int pyramid_level = 0; pyramid_level <= patch_pyrimid_level - 1; pyramid_level++)
-      {
-        warpAffine(A_cur_ref_zero, ref_ftr->img_, ref_ftr->px_, ref_ftr->level_, search_level, pyramid_level, patch_size_half, patch_wrap.data());
-      }
-      // 在当前帧图像 img 的预测位置 pc 处，直接扣取原始像素值，目的：获取观测值
-      getImagePatch(img, pc, patch_buffer.data(), 0);
-      // 计算光度误差
-      float error = 0.0;
-      for (int ind = 0; ind < patch_size_total; ind++)
-      {
-        error += (ref_ftr->inv_expo_time_ * patch_wrap[ind] - state->inv_expo_time * patch_buffer[ind]) *
-                 (ref_ftr->inv_expo_time_ * patch_wrap[ind] - state->inv_expo_time * patch_buffer[ind]);
-      }
-
-      if (ncc_en)
-      {
-        double ncc = calculateNCC(patch_wrap.data(), patch_buffer.data(), patch_size_total);
-        if (ncc < ncc_thre)
-        {
-          // grid_num[i] = TYPE_UNKNOWN;
-          continue;
-        }
-      }
-
-      if (error > outlier_threshold * patch_size_total)
-        continue;
-
-      // 光度误差太大，跳过
-      visual_submap->voxel_points.push_back(pt);
-      visual_submap->propa_errors.push_back(error);
-      visual_submap->search_levels.push_back(search_level);
-      visual_submap->errors.push_back(error);
-      visual_submap->warp_patch.push_back(patch_wrap);
-      visual_submap->inv_expo_list.push_back(ref_ftr->inv_expo_time_);
-
-      // t_5 += omp_get_wtime() - t_1;
-    }
-  }
-  total_points = visual_submap->voxel_points.size();
-
-  // double t3 = omp_get_wtime();
-  // cout<<"C. addSubSparseMap: "<<t3-t2<<endl;
-  // cout<<"depthcontinuous: C1 "<<t_2<<" C2 "<<t_3<<" C3 "<<t_4<<" C4
-  // "<<t_5<<endl;
+  total_points = visual_submap->visual_points_.size();
   printf("[ VIO ] Retrieve %d points from visual sparse map\n", total_points);
 }
 
@@ -977,7 +913,7 @@ void VIOManager::generateVisualMapPoints(cv::Mat img, vector<pointWithVar> &pg)
           // 更新该网格的最高分
           scan_value[index] = cur_value;
           // 将当前点存入候选数组，作为该网格目前的“最佳候选”
-          append_voxel_points[index] = pg[i];
+          append_visual_points_[index] = pg[i];
           // 标记该网格的状态为“有点云候选” (TYPE_POINTCLOUD)
           grid_num[index] = TYPE_POINTCLOUD;
         }
@@ -1003,7 +939,7 @@ void VIOManager::generateVisualMapPoints(cv::Mat img, vector<pointWithVar> &pg)
         if (cur_value > scan_value[index])
         {
           scan_value[index] = cur_value;
-          append_voxel_points[index] = visual_submap->add_from_voxel_map[j];
+          append_visual_points_[index] = visual_submap->add_from_voxel_map[j];
           grid_num[index] = TYPE_POINTCLOUD;
         }
       }
@@ -1022,7 +958,7 @@ void VIOManager::generateVisualMapPoints(cv::Mat img, vector<pointWithVar> &pg)
     // 如果该网格最终被标记为“有点云候选”
     if (grid_num[i] == TYPE_POINTCLOUD) // && (scan_value[i]>=50))
     {
-      pointWithVar pt_var = append_voxel_points[i];
+      pointWithVar pt_var = append_visual_points_[i];
       V3D pt = pt_var.point_w;
       // 将世界系法向量变换到当前帧相机坐标系
       V3D norm_vec(new_frame_->T_f_w_.rotation_matrix() * pt_var.normal);
@@ -1033,13 +969,10 @@ void VIOManager::generateVisualMapPoints(cv::Mat img, vector<pointWithVar> &pg)
       double cos_theta = dir.dot(norm_vec);
       // if(std::fabs(cos_theta)<0.34) continue; // 70 degree
       V2D pc(new_frame_->w2c(pt));
-
       float *patch = new float[patch_size_total];
       // 从图像中提取以 pc 为中心的 patch，用于后续的光度误差跟踪
       getImagePatch(img, pc, patch, 0);
-
       std::shared_ptr<VisualPoint> pt_new = std::make_shared<VisualPoint>(pt);
-
       Vector3d f = cam->cam2world(pc);
       // 创建新的特征观测对象 (Feature)
       // 包含：关联的3D点、图像patch、像素坐标、轴承向量、当前帧位姿
@@ -1060,21 +993,13 @@ void VIOManager::generateVisualMapPoints(cv::Mat img, vector<pointWithVar> &pg)
       {
         pt_new->normal_ = pt_var.normal;
       }
-
       pt_new->previous_normal_ = pt_new->normal_;
       // 将新生成的点插入到全局体素地图 (Voxel Map) 中进行管理
       insertPointIntoVoxelMap(pt_new);
       add += 1;
-      // map_cur_frame.push_back(pt_new);
     }
   }
-
-  // double t_b2 = omp_get_wtime() - t0;
-
   printf("[ VIO ] Append %d new visual map points\n", add);
-  // printf("pg.size: %d \n", pg.size());
-  // printf("B1. : %.6lf \n", t_b1);
-  // printf("B2. : %.6lf \n", t_b2);
 }
 
 void VIOManager::updateVisualMapPoints(cv::Mat img)
@@ -1087,7 +1012,7 @@ void VIOManager::updateVisualMapPoints(cv::Mat img)
   // 遍历当前视觉子图中的所有点
   for (int i = 0; i < total_points; i++)
   {
-    std::shared_ptr<VisualPoint> pt = visual_submap->voxel_points[i];
+    std::shared_ptr<VisualPoint> pt = visual_submap->visual_points_[i];
     if (pt == nullptr)
       continue;
     if (pt->is_converged_)
@@ -1155,14 +1080,14 @@ void VIOManager::updateVisualMapPoints(cv::Mat img)
   printf("[ VIO ] Update %d points in visual submap\n", update_num);
 }
 
-void VIOManager::updateReferencePatch(const VoxelMapType &plane_map, const VoxelMapLookUpType &plane_map_lookup)
+void VIOManager::updateReferencePatch(const VoxelMapType &voxel_map, const VoxelMapLookUpType &voxel_map_lookup)
 {
   if (total_points == 0)
     return;
   // 遍历所有视觉地图点
-  for (int i = 0; i < visual_submap->voxel_points.size(); i++)
+  for (int i = 0; i < visual_submap->visual_points_.size(); i++)
   {
-    std::shared_ptr<VisualPoint> pt = visual_submap->voxel_points[i];
+    std::shared_ptr<VisualPoint> pt = visual_submap->visual_points_[i];
     // --- 筛选条件 ---
     // 1. 如果该点的法向量还没初始化，跳过
     if (!pt->is_normal_initialized_)
@@ -1180,19 +1105,10 @@ void VIOManager::updateReferencePatch(const VoxelMapType &plane_map, const Voxel
     // 第一部分：利用 LiDAR 平面地图优化视觉点法向量
     // =========================================================
     const V3D &p_w = pt->pos_;
-    float loc_xyz[3];
-    for (int j = 0; j < 3; j++)
-    {
-      loc_xyz[j] = p_w[j] / 0.5;
-      if (loc_xyz[j] < 0)
-      {
-        loc_xyz[j] -= 1.0;
-      }
-    }
-    VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
+    VOXEL_LOCATION position = computeVoxelLocation(p_w);
     // 在 LiDAR 平面地图中查找对应的体素
-    auto iter = plane_map_lookup.find(position);
-    if (iter != plane_map_lookup.end())
+    auto iter = voxel_map_lookup.find(position);
+    if (iter != voxel_map_lookup.end())
     {
       // 如果找到了对应的体素，进一步在八叉树中查找具体的叶子节点
       VoxelOctoTree *current_octo;
@@ -1223,12 +1139,6 @@ void VIOManager::updateReferencePatch(const VoxelMapType &plane_map, const Voxel
           // 3-Sigma 检验：如果实际点面距离小于 3倍标准差，认为该视觉点确实属于这个 LiDAR 平面
           if (dis_to_plane_abs < 3 * sqrt(sigma_l))
           {
-            // V3D norm_vec(new_frame_->T_f_w_.rotation_matrix() * plane.normal_);
-            // V3D pf(new_frame_->T_f_w_ * pt->pos_);
-            // V3D pf_ref(pt->ref_patch->T_f_w_ * pt->pos_);
-            // V3D norm_vec_ref(pt->ref_patch->T_f_w_.rotation_matrix() *
-            // plane.normal); double cos_ref = pf_ref.dot(norm_vec_ref);
-
             // 判断方向：如果之前的法向和LiDAR平面法向点积<0，说明反向了，取反
             if (pt->previous_normal_.dot(plane.normal_) < 0)
             {
@@ -1248,7 +1158,6 @@ void VIOManager::updateReferencePatch(const VoxelMapType &plane_map, const Voxel
             if (normal_update < 0.0001 && pt->obs_.size() > 10)
             {
               pt->is_converged_ = true; // 标记收敛，后续不再更新
-              // visual_converged_point.push_back(pt);
             }
           }
         }
@@ -1366,9 +1275,9 @@ void VIOManager::projectPatchFromRefToCur(const VoxelMapType &plane_map)
   };
 
   int num = 0;
-  for (int i = 0; i < visual_submap->voxel_points.size(); i++)
+  for (int i = 0; i < visual_submap->visual_points_.size(); i++)
   {
-    std::shared_ptr<VisualPoint> pt = visual_submap->voxel_points[i];
+    std::shared_ptr<VisualPoint> pt = visual_submap->visual_points_[i];
 
     if (pt->is_normal_initialized_)
     {
@@ -1512,9 +1421,9 @@ void VIOManager::projectPatchFromRefToCur(const VoxelMapType &plane_map)
       }
     }
   }
-  for (int i = 0; i < visual_submap->voxel_points.size(); i++)
+  for (int i = 0; i < visual_submap->visual_points_.size(); i++)
   {
-    std::shared_ptr<VisualPoint> pt = visual_submap->voxel_points[i];
+    std::shared_ptr<VisualPoint> pt = visual_submap->visual_points_[i];
 
     if (!pt->is_normal_initialized_)
       continue;
@@ -1596,7 +1505,7 @@ void VIOManager::precomputeReferencePatches(int level)
   {
     const int scale = (1 << level);
 
-    std::shared_ptr<VisualPoint> pt = visual_submap->voxel_points[i];
+    std::shared_ptr<VisualPoint> pt = visual_submap->visual_points_[i];
     cv::Mat img = pt->ref_patch->img_;
 
     if (pt == nullptr)
@@ -1699,7 +1608,7 @@ void VIOManager::updateStateInverse(cv::Mat img, int level)
 
       const int scale = (1 << level);
 
-      std::shared_ptr<VisualPoint> pt = visual_submap->voxel_points[i];
+      std::shared_ptr<VisualPoint> pt = visual_submap->visual_points_[i];
 
       if (pt == nullptr)
         continue;
@@ -1816,10 +1725,6 @@ void VIOManager::updateState(cv::Mat img, int level)
 
     float error = 0.0; // 当前迭代的总残差平方和
     int n_meas = 0;    // 有效测量数（参与计算的像素数）
-// int max_threads = omp_get_max_threads();
-// int desired_threads = std::min(max_threads, total_points);
-// omp_set_num_threads(desired_threads);
-// 开启OpenMP并行加速（宏定义MP_EN控制），并行处理所有特征点，累积误差和测量数
 #ifdef MP_EN
     omp_set_num_threads(MP_PROC_NUM);
 #pragma omp parallel for reduction(+ : error, n_meas)
@@ -1841,7 +1746,7 @@ void VIOManager::updateState(cv::Mat img, int level)
       int scale = (1 << pyramid_level);                   // 金字塔缩放因子（2^pyramid_level，低层级=高分辨率）
       float inv_scale = 1.0f / scale;                     // 缩放因子的倒数
 
-      std::shared_ptr<VisualPoint> pt = visual_submap->voxel_points[i]; // 从视觉子图中获取当前特征点（3D点）
+      std::shared_ptr<VisualPoint> pt = visual_submap->visual_points_[i]; // 从视觉子图中获取当前特征点（3D点）
 
       if (pt == nullptr)
         continue; // 特征点为空，跳过该点
@@ -1876,8 +1781,6 @@ void VIOManager::updateState(cv::Mat img, int level)
       // 从视觉子图中获取参考帧的补丁像素值和参考帧曝光时间倒数
       vector<float> P = visual_submap->warp_patch[i];        // P: 参考帧中该特征点的模板补丁
       double inv_ref_expo = visual_submap->inv_expo_list[i]; // 参考帧曝光时间的倒数（固定值）
-      // ROS_ERROR("inv_ref_expo: %.3lf, state->inv_expo_time: %.3lf\n", inv_ref_expo, state->inv_expo_time);
-
       // 遍历补丁的每个像素
       for (int x = 0; x < patch_size; x++)
       {
@@ -1945,15 +1848,7 @@ void VIOManager::updateState(cv::Mat img, int level)
     }
     // 计算当前迭代的平均残差（残差平方和/有效测量数）
     error = error / n_meas;
-
     compute_jacobian_time += omp_get_wtime() - t1;
-
-    // printf("\nPYRAMID LEVEL %i\n---------------\n", level);
-    // std::cout << "It. " << iteration
-    //           << "\t last_error = " << last_error
-    //           << "\t new_error = " << error
-    //           << std::endl;
-
     double t3 = omp_get_wtime();
     // 判断当前迭代是否有效（残差减小则更新状态，否则回滚）
     if (error <= last_error)
@@ -1961,7 +1856,6 @@ void VIOManager::updateState(cv::Mat img, int level)
       // 残差减小，更新旧状态为当前状态（用于下次迭代回滚）
       old_state = (*state);
       last_error = error;
-
       // K = (H.transpose() / img_point_cov * H + state->cov.inverse()).inverse() * H.transpose() / img_point_cov; auto
       // vec = (*state_propagat) - (*state); G = K*H;
       // (*state) += (-K*z + vec - G*vec);
@@ -2003,7 +1897,6 @@ void VIOManager::updateState(cv::Mat img, int level)
     if (iteration == max_iterations || EKF_end)
       break;
   }
-  // if (state->inv_expo_time < 0.0)  {ROS_ERROR("reset expo time!!!!!!!!!!\n"); state->inv_expo_time = 0.0;}
 }
 
 void VIOManager::updateFrameState(StatesGroup state)
@@ -2017,7 +1910,7 @@ void VIOManager::updateFrameState(StatesGroup state)
 
 void VIOManager::plotTrackedPoints()
 {
-  int total_points = visual_submap->voxel_points.size();
+  int total_points = visual_submap->visual_points_.size();
   if (total_points == 0)
     return;
   // int inlier_count = 0;
@@ -2039,7 +1932,7 @@ void VIOManager::plotTrackedPoints()
   // }
   for (int i = 0; i < total_points; i++)
   {
-    std::shared_ptr<VisualPoint> pt = visual_submap->voxel_points[i];
+    std::shared_ptr<VisualPoint> pt = visual_submap->visual_points_[i];
     V2D pc(new_frame_->w2c(pt->pos_));
 
     if (visual_submap->errors[i] <= visual_submap->propa_errors[i])
@@ -2103,87 +1996,81 @@ void VIOManager::dumpDataForColmap()
   cnt++;
 }
 
-void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const VoxelMapType &feat_map, const VoxelMapLookUpType &feat_map_lookup, double img_time)
+void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const VoxelMapType &voxel_map, const VoxelMapLookUpType &voxel_map_lookup, double img_time)
 {
   // 1 图像预处理
   if (width != img.cols || height != img.rows)
   {
     if (img.empty())
       printf("[ VIO ] Empty Image!\n");
+    // 此处img已经被修改
     cv::resize(img, img, cv::Size(img.cols * image_resize_factor, img.rows * image_resize_factor), 0, 0, CV_INTER_LINEAR);
   }
   img_rgb = img.clone();
   img_cp = img.clone();
-  // img_test = img.clone();
+
+  std::cout << "part1\n";
 
   if (img.channels() == 3)
     cv::cvtColor(img, img, CV_BGR2GRAY);
 
   new_frame_.reset(new Frame(cam, img));
   // 状态同步：Rcw和Pcw
-  std::cout << "into updateFrameState\n";
   updateFrameState(*state);
-  // 初始化网格
-  std::cout << "into resetGrid\n";
+
+  std::cout << "part2\n";
+
+  // 初始化图像栅格化相关的所有变量
   resetGrid();
+
+  std::cout << "part3\n";
 
   double t1 = omp_get_wtime();
   // 2 地图投影与数据关联
-  std::cout << "into retrieveFromVisualSparseMap\n";
-  retrieveFromVisualSparseMap(img, pg, feat_map, feat_map_lookup);
+  retrieveFromVisualSparseMap(img, pg, voxel_map_lookup);
+
+  std::cout << "part4\n";
 
   double t2 = omp_get_wtime();
 
   // 3 计算雅可比和状态更新
-  std::cout << "into computeJacobianAndUpdateEKF\n";
   computeJacobianAndUpdateEKF(img);
+
+  std::cout << "part5\n";
 
   double t3 = omp_get_wtime();
 
   // 4 生成视觉地图点
-  std::cout << "into generateVisualMapPoints\n";
   generateVisualMapPoints(img, pg);
 
+  std::cout << "part6\n";
+
   double t4 = omp_get_wtime();
-  std::cout << "into plotTrackedPoints\n";
-  plotTrackedPoints();
+  // plotTrackedPoints();
 
   if (plot_flag)
-    projectPatchFromRefToCur(feat_map);
+    projectPatchFromRefToCur(voxel_map);
 
   double t5 = omp_get_wtime();
 
   // 5 维护和更新全局地图点
-  std::cout << "into updateVisualMapPoints\n";
   updateVisualMapPoints(img);
+
+  std::cout << "part7\n";
 
   double t6 = omp_get_wtime();
 
   // 6 更新参考图像块
-  std::cout << "into updateReferencePatch\n";
-  updateReferencePatch(feat_map, feat_map_lookup);
+  updateReferencePatch(voxel_map, voxel_map_lookup);
+
+  std::cout << "part8\n";
 
   double t7 = omp_get_wtime();
-  std::cout << "into dumpDataForColmap\n";
   if (colmap_output_en)
     dumpDataForColmap();
 
   frame_count++;
   ave_total = ave_total * (frame_count - 1) / frame_count + (t7 - t1 - (t5 - t4)) / frame_count;
-
-  // printf("[ VIO ] feat_map.size(): %zu\n", feat_map.size());
-  // printf("\033[1;32m[ VIO time ]: current frame: retrieveFromVisualSparseMap time: %.6lf secs.\033[0m\n", t2 - t1);
-  // printf("\033[1;32m[ VIO time ]: current frame: computeJacobianAndUpdateEKF time: %.6lf secs, comp H: %.6lf secs, ekf: %.6lf secs.\033[0m\n", t3 - t2, computeH, ekf_time);
-  // printf("\033[1;32m[ VIO time ]: current frame: generateVisualMapPoints time: %.6lf secs.\033[0m\n", t4 - t3);
-  // printf("\033[1;32m[ VIO time ]: current frame: updateVisualMapPoints time: %.6lf secs.\033[0m\n", t6 - t5);
-  // printf("\033[1;32m[ VIO time ]: current frame: updateReferencePatch time: %.6lf secs.\033[0m\n", t7 - t6);
-  // printf("\033[1;32m[ VIO time ]: current total time: %.6lf, average total time: %.6lf secs.\033[0m\n", t7 - t1 - (t5 - t4), ave_total);
-
-  // ave_build_residual_time = ave_build_residual_time * (frame_count - 1) / frame_count + (t2 - t1) / frame_count;
-  // ave_ekf_time = ave_ekf_time * (frame_count - 1) / frame_count + (t3 - t2) / frame_count;
-
-  // cout << BLUE << "ave_build_residual_time: " << ave_build_residual_time << RESET << endl;
-  // cout << BLUE << "ave_ekf_time: " << ave_ekf_time << RESET << endl;
 
   printf("\033[1;34m+-------------------------------------------------------------+\033[0m\n");
   printf("\033[1;34m|                         VIO Time                            |\033[0m\n");
@@ -2203,11 +2090,4 @@ void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const Voxe
   printf("\033[1;32m| %-29s | %-27lf |\033[0m\n", "Current Total Time", t7 - t1 - (t5 - t4));
   printf("\033[1;32m| %-29s | %-27lf |\033[0m\n", "Average Total Time", ave_total);
   printf("\033[1;34m+-------------------------------------------------------------+\033[0m\n");
-
-  // std::string text = std::to_string(int(1 / (t7 - t1 - (t5 - t4)))) + " HZ";
-  // cv::Point2f origin;
-  // origin.x = 20;
-  // origin.y = 20;
-  // cv::putText(img_cp, text, origin, cv::FONT_HERSHEY_COMPLEX, 0.6, cv::Scalar(255, 255, 255), 1, 8, 0);
-  // cv::imwrite("/home/chunran/Desktop/raycasting/" + std::to_string(new_frame_->id_) + ".png", img_cp);
 }

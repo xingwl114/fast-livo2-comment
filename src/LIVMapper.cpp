@@ -90,6 +90,8 @@ void LIVMapper::readParameters(ros::NodeHandle &nh)
   nh.param<int>("vio/patch_size", patch_size, 8);
   nh.param<double>("vio/outlier_threshold", outlier_threshold, 1000);
 
+  nh.param<double>("lio/voxel_size", voxel_size_, 0.5);
+
   nh.param<double>("time_offset/exposure_time_init", exposure_time_init, 0.0);
   nh.param<double>("time_offset/img_time_offset", img_time_offset, 0.0);
   nh.param<double>("time_offset/imu_time_offset", imu_time_offset, 0.0);
@@ -146,6 +148,7 @@ void LIVMapper::initializeComponents()
     throw std::runtime_error("Camera model not correctly specified.");
 
   vio_manager->grid_size = grid_size;
+  vio_manager->voxel_size_ = voxel_size_;
   vio_manager->patch_size = patch_size;
   vio_manager->outlier_threshold = outlier_threshold;
   vio_manager->setImuToLidarExtrinsic(extT, extR);
@@ -286,12 +289,6 @@ void LIVMapper::processImu()
   state_propagat = _state;
   voxelmap_manager->state_ = _state;
   voxelmap_manager->feats_undistort_ = feats_undistort;
-
-  // double t_prop = omp_get_wtime();
-
-  // std::cout << "[ Mapping ] feats_undistort: " << feats_undistort->size() << std::endl;
-  // std::cout << "[ Mapping ] predict cov: " << _state.cov.diagonal().transpose() << std::endl;
-  // std::cout << "[ Mapping ] predict sta: " << state_propagat.pos_end.transpose() << state_propagat.vel_end.transpose() << std::endl;
 }
 
 void LIVMapper::stateEstimationAndMapping()
@@ -344,24 +341,13 @@ void LIVMapper::handleVIO()
     state_update_flg = true;
   }
 
-  // int size_sub_map = vio_manager->visual_sub_map_cur.size();
-  // visual_sub_map->reserve(size_sub_map);
-  // for (int i = 0; i < size_sub_map; i++)
-  // {
-  //   PointType temp_map;
-  //   temp_map.x = vio_manager->visual_sub_map_cur[i]->pos_[0];
-  //   temp_map.y = vio_manager->visual_sub_map_cur[i]->pos_[1];
-  //   temp_map.z = vio_manager->visual_sub_map_cur[i]->pos_[2];
-  //   temp_map.intensity = 0.;
-  //   visual_sub_map->push_back(temp_map);
-  // }
-
   // 写出投影相关数据
   if (save_vio_file_)
   {
     std::cout << "save_vio_file_\n";
     WriteVioProjectionDataToFile(img_origin);
   }
+
   if (save_odo_file_)
   {
     double time = LidarMeasures.measures.back().vio_time;
@@ -375,6 +361,7 @@ void LIVMapper::handleVIO()
        << ' ' << q_end.w() << ' ' << q_end.x() << ' ' << q_end.y() << ' ' << q_end.z() << '\n';
     of.close();
   }
+
   std::cout << "publish_frame_world\n";
   publish_frame_world(pubLaserCloudFullRes, vio_manager);
   publish_img_rgb(pubImage, vio_manager);
@@ -520,7 +507,8 @@ void LIVMapper::handleLIO()
   }
 
   double t1 = omp_get_wtime();
-  // 状态估计
+
+  // Lio状态估计
   voxelmap_manager->StateEstimation(state_propagat);
   _state = voxelmap_manager->state_;
   _pv_list = voxelmap_manager->pv_list_;
@@ -912,12 +900,6 @@ void LIVMapper::livox_pcl_cbk(const livox_ros_driver::CustomMsg::ConstPtr &msg_i
     return;
   mtx_buffer.lock();
   livox_ros_driver::CustomMsg::Ptr msg(new livox_ros_driver::CustomMsg(*msg_in));
-  // if ((abs(msg->header.stamp.toSec() - last_timestamp_lidar) > 0.2 && last_timestamp_lidar > 0) || sync_jump_flag)
-  // {
-  //   ROS_WARN("lidar jumps %.3f\n", msg->header.stamp.toSec() - last_timestamp_lidar);
-  //   sync_jump_flag = true;
-  //   msg->header.stamp = ros::Time().fromSec(last_timestamp_lidar + 0.1);
-  // }
   if (abs(last_timestamp_imu - msg->header.stamp.toSec()) > 1.0 && !imu_buffer.empty())
   {
     double timediff_imu_wrt_lidar = last_timestamp_imu - msg->header.stamp.toSec();
@@ -959,20 +941,6 @@ void LIVMapper::imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in)
   if (last_timestamp_lidar < 0.0)
     return;
 
-  // ROS_INFO_THROTTLE(1.0, ...) 表示每隔 1.0 秒才打印一次，防止刷屏
-  // ROS_INFO_THROTTLE(0.1,
-  //     "\n[IMU Check] Timestamp: %.6f\n"
-  //     "  --> Acc (m/s^2): x=%.4f, y=%.4f, z=%.4f\n"
-  //     "  --> Gyr (rad/s): x=%.4f, y=%.4f, z=%.4f",
-  //     msg_in->header.stamp.toSec(),
-  //     msg_in->linear_acceleration.x,
-  //     msg_in->linear_acceleration.y,
-  //     msg_in->linear_acceleration.z,
-  //     msg_in->angular_velocity.x,
-  //     msg_in->angular_velocity.y,
-  //     msg_in->angular_velocity.z
-  // );
-
   // ROS_INFO("get imu at time: %.6f", msg_in->header.stamp.toSec());
   sensor_msgs::Imu::Ptr msg(new sensor_msgs::Imu(*msg_in));
   msg->header.stamp = ros::Time().fromSec(msg->header.stamp.toSec() - imu_time_offset);
@@ -996,15 +964,6 @@ void LIVMapper::imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in)
     ROS_ERROR("imu loop back, offset: %lf \n", last_timestamp_imu - timestamp);
     return;
   }
-
-  // if (last_timestamp_imu > 0.0 && timestamp > last_timestamp_imu + 0.2)
-  // {
-
-  //   ROS_WARN("imu time stamp Jumps %0.4lf seconds \n", timestamp - last_timestamp_imu);
-  //   mtx_buffer.unlock();
-  //   sig_buffer.notify_all();
-  //   return;
-  // }
 
   last_timestamp_imu = timestamp;
   // 缓存数据
@@ -1038,12 +997,6 @@ void LIVMapper::img_cbk(const sensor_msgs::ImageConstPtr &msg_in)
   if (!img_en)
     return;
   sensor_msgs::Image::Ptr msg(new sensor_msgs::Image(*msg_in));
-  // if ((abs(msg->header.stamp.toSec() - last_timestamp_img) > 0.2 && last_timestamp_img > 0) || sync_jump_flag)
-  // {
-  //   ROS_WARN("img jumps %.3f\n", msg->header.stamp.toSec() - last_timestamp_img);
-  //   sync_jump_flag = true;
-  //   msg->header.stamp = ros::Time().fromSec(last_timestamp_img + 0.1);
-  // }
 
   // Hiliti2022 40Hz
   if (hilti_en)
@@ -1088,9 +1041,6 @@ void LIVMapper::img_cbk(const sensor_msgs::ImageConstPtr &msg_in)
   // ROS_INFO("Correct Image time: %.6f", img_time_correct);
 
   last_timestamp_img = img_time_correct;
-  // cv::imshow("img", img);
-  // cv::waitKey(1);
-  // cout<<"last_timestamp_img:::"<<last_timestamp_img<<endl;
   mtx_buffer.unlock();
   sig_buffer.notify_all();
 }
@@ -1125,10 +1075,7 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
     }
 
     if (imu_en && last_timestamp_imu < meas.lidar_frame_end_time)
-    { // waiting imu message needs to be
-      // larger than _lidar_frame_end_time,
-      // make sure complete propagate.
-      // ROS_ERROR("out sync");
+    {
       return false;
     }
 
@@ -1160,13 +1107,9 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
 
   case LIVO:
   {
-    /*** For LIVO mode, the time of LIO update is set to be the same as VIO, LIO
-     * first than VIO imediatly ***/
     EKF_STATE last_lio_vio_flg = meas.lio_vio_flg; // 记录上次处理的模式
-    // double t0 = omp_get_wtime();
     switch (last_lio_vio_flg)
     {
-    // double img_capture_time = meas.lidar_frame_beg_time + exposure_time_init;
     case WAIT: // 没有break，此状态与VIO执行相同处理
     case VIO:
     {
@@ -1174,14 +1117,8 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       //  printf("!!! meas.lio_vio_flg: %d \n", meas.lio_vio_flg);
       //  目标时间：图像时间
       double img_capture_time = img_time_buffer.front() + exposure_time_init;
-      /*** has img topic, but img topic timestamp larger than lidar end time,
-       * process lidar topic. After LIO update, the meas.lidar_frame_end_time
-       * will be refresh. ***/
       if (meas.last_lio_update_time < 0.0)
         meas.last_lio_update_time = lid_header_time_buffer.front();
-      // printf("[ Data Cut ] wait \n");
-      // printf("[ Data Cut ] last_lio_update_time: %lf \n",
-      // meas.last_lio_update_time);
       // 最新的lidar点和imu时间
       double lid_newest_time = lid_header_time_buffer.back() + lid_raw_data_buffer.back()->points.back().curvature / double(1000);
       double imu_newest_time = imu_buffer.back()->header.stamp.toSec();
@@ -1194,19 +1131,13 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
         ROS_ERROR("[ Data Cut ] Throw one image frame! \n");
         return false;
       }
+
       // 如果图像时间晚于最新的激光点时间和，return false
       if (img_capture_time > lid_newest_time || img_capture_time > imu_newest_time)
       {
-        // ROS_ERROR("lost first camera frame");
-        // printf("img_capture_time, lid_newest_time, imu_newest_time: %lf , %lf
-        // , %lf \n", img_capture_time, lid_newest_time, imu_newest_time);
         return false;
       }
-
       struct MeasureGroup m;
-
-      // printf("[ Data Cut ] LIO \n");
-      // printf("[ Data Cut ] img_capture_time: %lf \n", img_capture_time);
       m.imu.clear();
       m.lio_time = img_capture_time;
       mtx_buffer.lock();
@@ -1220,20 +1151,17 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
           m.imu.push_back(imu_buffer.front());
 
         imu_buffer.pop_front();
-        // printf("[ Data Cut ] imu time: %lf \n",
-        // imu_buffer.front()->header.stamp.toSec());
       }
       mtx_buffer.unlock();
       sig_buffer.notify_all();
+
       // 接盘旧数据：把上一次被切剩下的“后半段”点云，作为这一次的“前半段
       *(meas.pcl_proc_cur) = *(meas.pcl_proc_next);
       PointCloudXYZI().swap(*meas.pcl_proc_next);
-
       int lid_frame_num = lid_raw_data_buffer.size();
       int max_size = meas.pcl_proc_cur->size() + 24000 * lid_frame_num;
       meas.pcl_proc_cur->reserve(max_size);
       meas.pcl_proc_next->reserve(max_size);
-      // deque<PointCloudXYZI::Ptr> lidar_buffer_tmp;
       // 处理新数据：循环读取 LiDAR 缓冲区，直到覆盖图像时间，确保送去EKF状态传播的点云，刚好就在照片拍摄的那一瞬间结束
       while (!lid_raw_data_buffer.empty())
       {
@@ -1264,11 +1192,6 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       // 记录打包数据，设置本次处理的模式LIO
       meas.measures.push_back(m);
       meas.lio_vio_flg = LIO;
-      // meas.last_lio_update_time = m.lio_time;
-      // printf("!!! meas.lio_vio_flg: %d \n", meas.lio_vio_flg);
-      // printf("[ Data Cut ] pcl_proc_cur number: %d \n", meas.pcl_proc_cur
-      // ->points.size()); printf("[ Data Cut ] LIO process time: %lf \n",
-      // omp_get_wtime() - t0);
       return true;
     }
 
@@ -1279,7 +1202,6 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       double img_capture_time = img_time_buffer.front() + exposure_time_init;
       // 说明本次的处理模式是VIO
       meas.lio_vio_flg = VIO;
-      // printf("[ Data Cut ] VIO \n");
       meas.measures.clear();
       double imu_time = imu_buffer.front()->header.stamp.toSec();
       // 记录打包的数据
@@ -1288,15 +1210,6 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       m.lio_time = meas.last_lio_update_time;
       m.img = img_buffer.front();
       mtx_buffer.lock();
-      // while ((!imu_buffer.empty() && (imu_time < img_capture_time)))
-      // {
-      //   imu_time = imu_buffer.front()->header.stamp.toSec();
-      //   if (imu_time > img_capture_time) break;
-      //   m.imu.push_back(imu_buffer.front());
-      //   imu_buffer.pop_front();
-      //   printf("[ Data Cut ] imu time: %lf \n",
-      //   imu_buffer.front()->header.stamp.toSec());
-      // }
       img_buffer.pop_front(); // 弹出数据
       img_time_buffer.pop_front();
       mtx_buffer.unlock();
@@ -1398,26 +1311,19 @@ void LIVMapper::publish_frame_world(const ros::Publisher &pubLaserCloudFullRes, 
           pointRGB.r = pixel[2];
           pointRGB.g = pixel[1];
           pointRGB.b = pixel[0];
-          // pointRGB.r = pixel[2] * inv_expo; pointRGB.g = pixel[1] * inv_expo; pointRGB.b = pixel[0] * inv_expo;
-          // if (pointRGB.r > 255) pointRGB.r = 255;
-          // else if (pointRGB.r < 0) pointRGB.r = 0;
-          // if (pointRGB.g > 255) pointRGB.g = 255;
-          // else if (pointRGB.g < 0) pointRGB.g = 0;
-          // if (pointRGB.b > 255) pointRGB.b = 255;
-          // else if (pointRGB.b < 0) pointRGB.b = 0;
           if (pf.norm() > blind_rgb_points)
             laserCloudWorldRGB->push_back(pointRGB);
         }
       }
       //
-      if (save_all_pcd_ && laserCloudWorldRGB && !laserCloudWorldRGB->points.empty())
-      {
-        double time = LidarMeasures.measures.back().vio_time;
-        std::string time_str = std::to_string(time);
-        std::string raw_points_dir = std::string(ROOT_DIR) + "Log/projection/pcd_all/" + time_str + ".pcd";
-        pcl::PCDWriter pcd_writer;
-        pcd_writer.writeBinary(raw_points_dir, *laserCloudWorldRGB);
-      }
+      // if (save_all_pcd_ && laserCloudWorldRGB && !laserCloudWorldRGB->points.empty())
+      // {
+      //   double time = LidarMeasures.measures.back().vio_time;
+      //   std::string time_str = std::to_string(time);
+      //   std::string raw_points_dir = std::string(ROOT_DIR) + "Log/projection/pcd_all/" + time_str + ".pcd";
+      //   pcl::PCDWriter pcd_writer;
+      //   pcd_writer.writeBinary(raw_points_dir, *laserCloudWorldRGB);
+      // }
     }
     else
     {
@@ -1425,7 +1331,7 @@ void LIVMapper::publish_frame_world(const ros::Publisher &pubLaserCloudFullRes, 
     }
   }
 
-  if (save_all_pcd_&& !img_en && pcl_w_wait_pub && !pcl_w_wait_pub->points.empty())
+  if (save_all_pcd_ && pcl_w_wait_pub && !pcl_w_wait_pub->points.empty())
   {
     double time = LidarMeasures.measures.back().lio_time;
     std::string time_str = std::to_string(time);

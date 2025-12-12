@@ -167,14 +167,7 @@ public:
     plane_ptr_ = std::make_shared<VoxelPlane>();
   }
 
-  ~VoxelOctoTree()
-  {
-    // for (int i = 0; i < 8; i++)
-    // {
-    //   delete leaves_[i];
-    // }
-    // delete plane_ptr_;
-  }
+  ~VoxelOctoTree(){}
   void init_plane(const std::vector<pointWithVar> &points, std::shared_ptr<VoxelPlane> plane);
   void init_octo_tree();
   void cut_octo_tree();
@@ -236,7 +229,8 @@ public:
     feats_down_body_.reset(new PointCloudXYZI());
     feats_down_world_.reset(new PointCloudXYZI());
   };
-
+  VOXEL_LOCATION computeVoxelLocation(const V3D &point_w);
+  
   void StateEstimation(StatesGroup &state_propagat);
   void TransformLidar(const Eigen::Matrix3d rot, const Eigen::Vector3d t, const PointCloudXYZI::Ptr &input_cloud,
                       pcl::PointCloud<pcl::PointXYZI>::Ptr &trans_cloud);

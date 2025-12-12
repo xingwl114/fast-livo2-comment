@@ -497,9 +497,6 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
   body_cov_list_.clear();
   body_cov_list_.reserve(feats_down_size_);
 
-  // build_residual_time = 0.0;
-  // ekf_time = 0.0;
-  // double t0 = omp_get_wtime();
   // 1. 预计算：点云坐标变换与初值准备
   for (size_t i = 0; i < feats_down_body_->size(); i++)
   {
@@ -509,11 +506,14 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
       point_this[2] = 0.001;
     }
     M3D var;
-    calcBodyCov(point_this, config_setting_.dept_err_, config_setting_.beam_err_, var); // 计算激光点的协方差矩阵
+    // 计算激光点的协方差矩阵
+    calcBodyCov(point_this, config_setting_.dept_err_, config_setting_.beam_err_, var); 
     body_cov_list_.push_back(var);
-    point_this = extR_ * point_this + extT_; // 坐标系变换 Til*pl=pi
+    // 坐标系变换 Til*pl=pi
+    point_this = extR_ * point_this + extT_; 
     M3D point_crossmat;
-    point_crossmat << SKEW_SYM_MATRX(point_this); // 预计算激光点对应的反对称矩阵
+    // 预计算激光点对应的反对称矩阵
+    point_crossmat << SKEW_SYM_MATRX(point_this); 
     cross_mat_list_.push_back(point_crossmat);
   }
   // 此处赋值、后续再vio中会使用
@@ -534,11 +534,13 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
   {
     double total_residual = 0.0;
     pcl::PointCloud<pcl::PointXYZI>::Ptr world_lidar(new pcl::PointCloud<pcl::PointXYZI>);
-    TransformLidar(state_.rot_end, state_.pos_end, feats_down_body_, world_lidar); // 坐标系变换到world
+    // 坐标系变换到world
+    TransformLidar(state_.rot_end, state_.pos_end, feats_down_body_, world_lidar); 
     M3D rot_var = state_.cov.block<3, 3>(0, 0);
     M3D t_var = state_.cov.block<3, 3>(3, 3);
     for (size_t i = 0; i < feats_down_body_->size(); i++)
     {
+      // pv_list_赋值
       pointWithVar &pv = pv_list_[i];
       pv.point_b << feats_down_body_->points[i].x, feats_down_body_->points[i].y, feats_down_body_->points[i].z;
       pv.point_w << world_lidar->points[i].x, world_lidar->points[i].y, world_lidar->points[i].z;
@@ -592,19 +594,6 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
       J_nq.block<1, 3>(0, 3) = -ptpl_list_[i].normal_;
 
       M3D var;
-      // V3D normal_b = state_.rot_end.inverse() * ptpl_list_[i].normal_;
-      // V3D point_b = ptpl_list_[i].point_b_;
-      // double cos_theta = fabs(normal_b.dot(point_b) / point_b.norm());
-      // ptpl_list_[i].body_cov_ = ptpl_list_[i].body_cov_ * (1.0 / cos_theta) * (1.0 / cos_theta);
-
-      // point_w cov
-      // var = state_propagat.rot_end * extR_ * ptpl_list_[i].body_cov_ * (state_propagat.rot_end * extR_).transpose() +
-      //       state_propagat.cov.block<3, 3>(3, 3) + (-point_crossmat) * state_propagat.cov.block<3, 3>(0, 0) * (-point_crossmat).transpose();
-
-      // point_w cov (another_version)
-      // var = state_propagat.rot_end * extR_ * ptpl_list_[i].body_cov_ * (state_propagat.rot_end * extR_).transpose() +
-      //       state_propagat.cov.block<3, 3>(3, 3) - point_crossmat * state_propagat.cov.block<3, 3>(0, 0) * point_crossmat;
-
       // point_body cov
       // 总方差 = 地图平面的不确定性 + 当前点测量的不确定性
       // 计算pw的协方差：cov_pw = (Rwb*Rbl)*cov_lidar*(Rwb*Rbl)^t
@@ -613,7 +602,6 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
       double sigma_l = J_nq * ptpl_list_[i].plane_var_ * J_nq.transpose();
       // 计算总观测权重：weight = 1/(map_uncertainty+projected_sensor_noise)=1/(sigma_const^2+sigma_map^2+n^t*cov_p_w*n)
       R_inv(i) = 1.0 / (0.001 + sigma_l + ptpl_list_[i].normal_.transpose() * var * ptpl_list_[i].normal_);
-      // R_inv(i) = 1.0 / (sigma_l + ptpl_list_[i].normal_.transpose() * var * ptpl_list_[i].normal_);
 
       /*** calculate the Measuremnt Jacobian matrix H
        * 残差关于位姿的雅可比矩阵公式推导
@@ -650,13 +638,13 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
     // 先验偏差：当前迭代状态偏离先验状态的距离:dp=x_pred-x
     auto vec = state_propagat - state_;
     VD(DIM_STATE)
-    /*
-    计算修正量dx
-    (H^t*R_inv*H+P_inv)*delta_x = H^t*R_invz+P_inv*dp
-    delta_x=K1(H^t*R_invz+P_inv*dp)=K1*H^t*R_invz+k1*P_inv*dp
-    K1*P_inv=I-G
-    delta_x=K1*H^t*R_invz+(I-G)*dp
-    */
+  
+    // 计算修正量dx
+    // (H^t*R_inv*H+P_inv)*delta_x = H^t*R_invz+P_inv*dp
+    // delta_x=K1(H^t*R_invz+P_inv*dp)=K1*H^t*R_invz+k1*P_inv*dp
+    // K1*P_inv=I-G
+    // delta_x=K1*H^t*R_invz+(I-G)*dp
+    
     solution = K_1.block<DIM_STATE, 6>(0, 0) * HTz + vec.block<DIM_STATE, 1>(0, 0) - G.block<DIM_STATE, 6>(0, 0) * vec.block<6, 1>(0, 0);
     int minRow, minCol;
     // 更新状态量
@@ -670,7 +658,6 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
     V3D euler_cur = state_.rot_end.eulerAngles(2, 1, 0);
 
     /*** Rematch Judgement ***/
-
     if (flg_EKF_converged || ((rematch_num == 0) && (iterCount == (config_setting_.max_iterations_ - 2))))
     {
       rematch_num++;
@@ -679,32 +666,17 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
     /*** Convergence Judgements and Covariance Update ***/
     if (!EKF_stop_flg && (rematch_num >= 2 || (iterCount == config_setting_.max_iterations_ - 1)))
     {
-      /*** Covariance Update
-       * P_k+1 = (I-K*H^t*R_inv*H)*P_k***/
-      // _state.cov = (I_STATE - G) * _state.cov;
+      // Covariance Update
+      // P_k+1 = (I-K*H^t*R_inv*H)*P_k
       state_.cov.block<DIM_STATE, DIM_STATE>(0, 0) =
           (I_STATE.block<DIM_STATE, DIM_STATE>(0, 0) - G.block<DIM_STATE, DIM_STATE>(0, 0)) * state_.cov.block<DIM_STATE, DIM_STATE>(0, 0);
-      // total_distance += (_state.pos_end - position_last).norm();
       position_last_ = state_.pos_end; // 记录最终位置供下一次优化使用
       geoQuat_ = tf::createQuaternionMsgFromRollPitchYaw(euler_cur(0), euler_cur(1), euler_cur(2));
-
-      // VD(DIM_STATE) K_sum  = K.rowwise().sum();
-      // VD(DIM_STATE) P_diag = _state.cov.diagonal();
       EKF_stop_flg = true;
     }
     if (EKF_stop_flg)
       break;
   }
-
-  // double t2 = omp_get_wtime();
-  // scan_count++;
-  // ekf_time = t2 - t0 - build_residual_time;
-
-  // ave_build_residual_time = ave_build_residual_time * (scan_count - 1) / scan_count + build_residual_time / scan_count;
-  // ave_ekf_time = ave_ekf_time * (scan_count - 1) / scan_count + ekf_time / scan_count;
-
-  // cout << "[ Mapping ] ekf_time: " << ekf_time << "s, build_residual_time: " << build_residual_time << "s" << endl;
-  // cout << "[ Mapping ] ave_ekf_time: " << ave_ekf_time << "s, ave_build_residual_time: " << ave_build_residual_time << "s" << endl;
 }
 
 void VoxelMapManager::TransformLidar(const Eigen::Matrix3d rot, const Eigen::Vector3d t, const PointCloudXYZI::Ptr &input_cloud,
@@ -725,76 +697,6 @@ void VoxelMapManager::TransformLidar(const Eigen::Matrix3d rot, const Eigen::Vec
     trans_cloud->points.push_back(pi);
   }
 }
-
-// void VoxelMapManager::BuildVoxelMap()
-// {
-//   float voxel_size = config_setting_.max_voxel_size_;
-//   float planer_threshold = config_setting_.planner_threshold_;
-//   int max_layer = config_setting_.max_layer_;
-//   int max_points_num = config_setting_.max_points_num_;
-//   std::vector<int> layer_init_num = config_setting_.layer_init_num_;
-
-//   std::vector<pointWithVar> input_points;
-
-//   for (size_t i = 0; i < feats_down_world_->size(); i++)
-//   {
-//     pointWithVar pv;
-//     pv.point_w << feats_down_world_->points[i].x, feats_down_world_->points[i].y, feats_down_world_->points[i].z;
-//     V3D point_this(feats_down_body_->points[i].x, feats_down_body_->points[i].y, feats_down_body_->points[i].z);
-//     M3D var;
-//     // 计算激光点的协方差矩阵
-//     calcBodyCov(point_this, config_setting_.dept_err_, config_setting_.beam_err_, var);
-//     M3D point_crossmat;
-//     point_crossmat << SKEW_SYM_MATRX(point_this);
-//     // 误差传播：计算pw的协方差矩阵
-//     var = (state_.rot_end * extR_) * var * (state_.rot_end * extR_).transpose() +
-//           (-point_crossmat) * state_.cov.block<3, 3>(0, 0) * (-point_crossmat).transpose() + state_.cov.block<3, 3>(3, 3);
-//     pv.var = var;
-//     input_points.push_back(pv);
-//   }
-
-//   uint plsize = input_points.size();
-//   for (uint i = 0; i < plsize; i++)
-//   {
-//     const pointWithVar p_v = input_points[i];
-//     float loc_xyz[3];
-//     // 计算体素索引
-//     for (int j = 0; j < 3; j++)
-//     {
-//       loc_xyz[j] = p_v.point_w[j] / voxel_size;
-//       if (loc_xyz[j] < 0)
-//       {
-//         loc_xyz[j] -= 1.0; /*向下取整修正*/
-//       }
-//     }
-//     VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
-//     auto iter = voxel_map_lookup_.find(position);
-//     if (iter != voxel_map_lookup_.end())
-//     {
-//       // 情况 A: 体素已存在 -> 直接把点塞进去
-//       voxel_map_[position]->temp_points_.push_back(p_v);
-//       voxel_map_[position]->new_points_++;
-//     }
-//     else
-//     {
-//       // 情况 B: 新体素 -> 开辟内存，初始化 Octree，再塞进去
-//       std::shared_ptr<VoxelOctoTree> octo_tree = std::make_shared<VoxelOctoTree>(max_layer, 0, layer_init_num[0], max_points_num, planer_threshold);
-//       voxel_map_[position] = octo_tree;
-//       voxel_map_[position]->quater_length_ = voxel_size / 4;
-//       voxel_map_[position]->voxel_center_[0] = (0.5 + position.x) * voxel_size;
-//       voxel_map_[position]->voxel_center_[1] = (0.5 + position.y) * voxel_size;
-//       voxel_map_[position]->voxel_center_[2] = (0.5 + position.z) * voxel_size;
-//       voxel_map_[position]->temp_points_.push_back(p_v);
-//       voxel_map_[position]->new_points_++;
-//       voxel_map_[position]->layer_init_num_ = layer_init_num;
-//     }
-//   }
-//   for (auto iter = voxel_map_.begin(); iter != voxel_map_.end(); ++iter)
-//   {
-//     // 体素内octree初始化
-//     iter->second->init_octo_tree();
-//   }
-// }
 
 void VoxelMapManager::BuildVoxelMap()
 {
@@ -931,44 +833,6 @@ V3F VoxelMapManager::RGBFromVoxel(const V3D &input_point)
   // cout<<"RGB: "<<RGB.transpose()<<endl;
   return RGB;
 }
-
-// void VoxelMapManager::UpdateVoxelMap(const std::vector<pointWithVar> &input_points)
-// {
-//   float voxel_size = config_setting_.max_voxel_size_;
-//   float planer_threshold = config_setting_.planner_threshold_;
-//   int max_layer = config_setting_.max_layer_;
-//   int max_points_num = config_setting_.max_points_num_;
-//   std::vector<int> layer_init_num = config_setting_.layer_init_num_;
-//   uint plsize = input_points.size();
-//   //循环访问每个点，更新体素地图
-//   for (uint i = 0; i < plsize; i++)
-//   {
-//     const pointWithVar p_v = input_points[i];
-//     float loc_xyz[3];
-//     //计算所在的体素坐标
-//     for (int j = 0; j < 3; j++)
-//     {
-//       loc_xyz[j] = p_v.point_w[j] / voxel_size;
-//       if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
-//     }
-//     VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
-//     auto iter = voxel_map_.find(position);
-//     // 如果在voxel_map_中找到对应的体素，则更新该体素的octree
-//     if (iter != voxel_map_.end()) { voxel_map_[position]->UpdateOctoTree(p_v); }
-//     else
-//     {
-//       //如果找不到对应的体素，则新建一个体素，并更新该体素的octree
-//       VoxelOctoTree *octo_tree = new VoxelOctoTree(max_layer, 0, layer_init_num[0], max_points_num, planer_threshold);
-//       voxel_map_[position] = octo_tree;
-//       voxel_map_[position]->layer_init_num_ = layer_init_num;
-//       voxel_map_[position]->quater_length_ = voxel_size / 4;
-//       voxel_map_[position]->voxel_center_[0] = (0.5 + position.x) * voxel_size;
-//       voxel_map_[position]->voxel_center_[1] = (0.5 + position.y) * voxel_size;
-//       voxel_map_[position]->voxel_center_[2] = (0.5 + position.z) * voxel_size;
-//       voxel_map_[position]->UpdateOctoTree(p_v);
-//     }
-//   }
-// }
 
 void VoxelMapManager::UpdateVoxelMap(const std::vector<pointWithVar> &input_points)
 {

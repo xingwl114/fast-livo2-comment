@@ -30,7 +30,7 @@ struct SubSparseMap
   vector<float> errors;
   vector<vector<float>> warp_patch;
   vector<int> search_levels;
-  vector<std::shared_ptr<VisualPoint>> voxel_points;
+  vector<std::shared_ptr<VisualPoint>> visual_points_;
   vector<double> inv_expo_list;
   vector<pointWithVar> add_from_voxel_map;
 
@@ -40,7 +40,7 @@ struct SubSparseMap
     errors.reserve(SIZE_LARGE);
     warp_patch.reserve(SIZE_LARGE);
     search_levels.reserve(SIZE_LARGE);
-    voxel_points.reserve(SIZE_LARGE);
+    visual_points_.reserve(SIZE_LARGE);
     inv_expo_list.reserve(SIZE_LARGE);
     add_from_voxel_map.reserve(SIZE_SMALL);
   };
@@ -51,7 +51,7 @@ struct SubSparseMap
     errors.clear();
     warp_patch.clear();
     search_levels.clear();
-    voxel_points.clear();
+    visual_points_.clear();
     inv_expo_list.clear();
     add_from_voxel_map.clear();
   }
@@ -69,26 +69,17 @@ public:
 class VOXEL_POINTS
 {
 public:
-  std::vector<std::shared_ptr<VisualPoint>> voxel_points;
+  std::vector<std::shared_ptr<VisualPoint>> visual_points_;
   int count;
   VOXEL_POINTS(int num) : count(num) {}
-  ~VOXEL_POINTS()
-  {
-    // for (std::shared_ptr<VisualPoint>vp : voxel_points)
-    // {
-    //   if (vp != nullptr)
-    //   {
-    //     delete vp;
-    //     vp = nullptr;
-    //   }
-    // }
-  }
+  ~VOXEL_POINTS(){}
 };
 
 class VIOManager
 {
 public:
   int grid_size;
+  double voxel_size_;
   vk::AbstractCamera *cam;
   vk::PinholeCamera *pinhole_cam;
   StatesGroup *state;
@@ -131,8 +122,9 @@ public:
   // unordered_map<VOXEL_LOCATION, std::shared_ptr<VOXEL_POINTS>> feat_map;
   unordered_map<VOXEL_LOCATION, int> sub_feat_map;
   unordered_map<int, Warp *> warp_map;
-  vector<std::shared_ptr<VisualPoint>> retrieve_voxel_points;
-  vector<pointWithVar> append_voxel_points;
+  vector<std::shared_ptr<VisualPoint>> retrieve_visual_points_;
+  cv::Mat depth_img_;
+  vector<pointWithVar> append_visual_points_;
   FramePtr new_frame_;
   cv::Mat img_cp, img_rgb, img_test;
 
@@ -161,8 +153,17 @@ public:
   ~VIOManager();
   void updateStateInverse(cv::Mat img, int level);
   void updateState(cv::Mat img, int level);
-  void processFrame(cv::Mat &img, vector<pointWithVar> &pg, const VoxelMapType &feat_map, VoxelMapLookUpType const &feat_map_lookup, double img_time);
-  void retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &pg, const VoxelMapType &plane_map, const VoxelMapLookUpType& plane_map_lookup);
+  void processFrame(cv::Mat &img, vector<pointWithVar> &pg, const VoxelMapType &voxel_map, VoxelMapLookUpType const &feat_map_lookup, double img_time);
+  void initializeRetrieval();
+  VOXEL_LOCATION computeVoxelLocation(const V3D &point_w);
+  void buildDepthImageAndInitializeSubmap(vector<pointWithVar> &pg);
+  void retrieveVisibleVoxelsFromGlobalMap(vector<VOXEL_LOCATION> &DeleteKeyList);
+  void performRayCasting(const VoxelMapLookUpType &plane_map_lookup);
+  bool checkDepthContinuity(const shared_ptr<VisualPoint> &pt);
+  bool selectBestReferenceFrameByPhotometricError(const shared_ptr<VisualPoint> &pt,
+                                                  Feature *&ref_ftr);
+  void performFineFilteringAndCollectPoints(const cv::Mat &img);
+  void retrieveFromVisualSparseMap(const cv::Mat &img, vector<pointWithVar> &pg, const VoxelMapLookUpType &voxel_map_lookup);
   void generateVisualMapPoints(cv::Mat img, vector<pointWithVar> &pg);
   void setImuToLidarExtrinsic(const V3D &transl, const M3D &rot);
   void setLidarToCameraExtrinsic(vector<double> &R, vector<double> &P);
@@ -182,24 +183,13 @@ public:
   void insertPointIntoVoxelMap(std::shared_ptr<VisualPoint> pt_new);
   void plotTrackedPoints();
   void updateFrameState(StatesGroup state);
-  void projectPatchFromRefToCur(const VoxelMapType &plane_map);
-  void updateReferencePatch(const VoxelMapType &plane_map, const VoxelMapLookUpType &plane_map_lookup);
+  void projectPatchFromRefToCur(const VoxelMapType &voxel_map);
+  void updateReferencePatch(const VoxelMapType &voxel_map, const VoxelMapLookUpType &voxel_map_lookup);
   void precomputeReferencePatches(int level);
   void dumpDataForColmap();
   double calculateNCC(float *ref_patch, float *cur_patch, int patch_size);
   int getBestSearchLevel(const Matrix2d &A_cur_ref, const int max_level);
   V3F getInterpolatedPixel(cv::Mat img, V2D pc);
-
-  // void resetRvizDisplay();
-  // deque<std::shared_ptr<VisualPoint>> map_cur_frame;
-  // deque<std::shared_ptr<VisualPoint>> sub_map_ray;
-  // deque<std::shared_ptr<VisualPoint>> sub_map_ray_fov;
-  // deque<std::shared_ptr<VisualPoint>> visual_sub_map_cur;
-  // deque<std::shared_ptr<VisualPoint>> visual_converged_point;
-  // std::vector<std::vector<V3D>> sample_points;
-
-  // PointCloudXYZI::Ptr pg_down;
-  // pcl::VoxelGrid<PointType> downSizeFilter;
 };
 typedef std::shared_ptr<VIOManager> VIOManagerPtr;
 

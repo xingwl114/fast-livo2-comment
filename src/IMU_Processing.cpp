@@ -117,8 +117,6 @@ void ImuProcess::IMU_init(const MeasureGroup &meas, StatesGroup &state_inout, in
     const auto &gyr_acc = meas.imu.front()->angular_velocity;
     mean_acc << imu_acc.x, imu_acc.y, imu_acc.z;
     mean_gyr << gyr_acc.x, gyr_acc.y, gyr_acc.z;
-    // first_lidar_time = meas.lidar_frame_beg_time;
-    // cout<<"init acc norm: "<<mean_acc.norm()<<endl;
   }
   // 核心逻辑是：假设 IMU 在初始化阶段是静止的，利用“静止时加速度计测量的平均值等于重力加速度的反向”这一物理事实。
   for (const auto &imu : meas.imu)
@@ -130,21 +128,12 @@ void ImuProcess::IMU_init(const MeasureGroup &meas, StatesGroup &state_inout, in
     // 此处与直接求和再平均等价：(x1+x2)/2=x1+(x2-x1)/2，每次都是加一个很小的扰动，可以避免精度丢失
     mean_acc += (cur_acc - mean_acc) / N;
     mean_gyr += (cur_gyr - mean_gyr) / N;
-
-    // cov_acc = cov_acc * (N - 1.0) / N + (cur_acc -
-    // mean_acc).cwiseProduct(cur_acc - mean_acc) * (N - 1.0) / (N * N); cov_gyr
-    // = cov_gyr * (N - 1.0) / N + (cur_gyr - mean_gyr).cwiseProduct(cur_gyr -
-    // mean_gyr) * (N - 1.0) / (N * N);
-
-    // cout<<"acc norm: "<<cur_acc.norm()<<" "<<mean_acc.norm()<<endl;
-
     N++;
   }
   IMU_mean_acc_norm = mean_acc.norm();
   state_inout.gravity = -mean_acc / mean_acc.norm() * G_m_s2; // 更新重力方向
   state_inout.rot_end = Eye3d; // Exp(mean_acc.cross(V3D(0, 0, -1 / scale_gravity)));
   state_inout.bias_g = Zero3d; // mean_gyr;
-
   last_imu = meas.imu.back();
 }
 
@@ -238,39 +227,13 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
 {
   double t0 = omp_get_wtime();
   pcl_out.clear();
-  /*** add the imu of the last frame-tail to the of current frame-head ***/
   MeasureGroup &meas = lidar_meas.measures.back();
-  // cout<<"meas.imu.size: "<<meas.imu.size()<<endl;
   auto v_imu = meas.imu;
   v_imu.push_front(last_imu);
   const double &imu_beg_time = v_imu.front()->header.stamp.toSec();
   const double &imu_end_time = v_imu.back()->header.stamp.toSec();
   const double prop_beg_time = last_prop_end_time;
-  // printf("[ IMU ] undistort input size: %zu \n", lidar_meas.pcl_proc_cur->points.size());
-  // printf("[ IMU ] IMU data sequence size: %zu \n", meas.imu.size());
-  // printf("[ IMU ] lidar_scan_index_now: %d \n", lidar_meas.lidar_scan_index_now);
-
   const double prop_end_time = lidar_meas.lio_vio_flg == LIO ? meas.lio_time : meas.vio_time;
-
-  /*** cut lidar point based on the propagation-start time and required
-   * propagation-end time ***/
-  // const double pcl_offset_time = (prop_end_time -
-  // lidar_meas.lidar_frame_beg_time) * 1000.; // the offset time w.r.t scan
-  // start time auto pcl_it = lidar_meas.pcl_proc_cur->points.begin() +
-  // lidar_meas.lidar_scan_index_now; auto pcl_it_end =
-  // lidar_meas.lidar->points.end(); printf("[ IMU ] pcl_it->curvature: %lf
-  // pcl_offset_time: %lf \n", pcl_it->curvature, pcl_offset_time); while
-  // (pcl_it != pcl_it_end && pcl_it->curvature <= pcl_offset_time)
-  // {
-  //   pcl_wait_proc.push_back(*pcl_it);
-  //   pcl_it++;
-  //   lidar_meas.lidar_scan_index_now++;
-  // }
-
-  // cout<<"pcl_out.size(): "<<pcl_out.size()<<endl;
-  // cout<<"pcl_offset_time:  "<<pcl_offset_time<<"pcl_it->curvature:
-  // "<<pcl_it->curvature<<endl;
-  // cout<<"lidar_meas.lidar_scan_index_now:"<<lidar_meas.lidar_scan_index_now<<endl;
 
   // printf("[ IMU ] last propagation end time: %lf \n", lidar_meas.last_lio_update_time);
   if (lidar_meas.lio_vio_flg == LIO)
@@ -280,19 +243,6 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
     lidar_meas.lidar_scan_index_now = 0;
     IMUpose.push_back(set_pose6d(0.0, acc_s_last, angvel_last, state_inout.vel_end, state_inout.pos_end, state_inout.rot_end));
   }
-
-  // printf("[ IMU ] pcl_wait_proc size: %zu \n", pcl_wait_proc.points.size());
-
-  // sort(pcl_out.points.begin(), pcl_out.points.end(), time_list);
-  // lidar_meas.debug_show();
-  // cout<<"UndistortPcl [ IMU ]: Process lidar from "<<prop_beg_time<<" to
-  // "<<prop_end_time<<", " \
-  //          <<meas.imu.size()<<" imu msgs from "<<imu_beg_time<<" to
-  //          "<<imu_end_time<<endl;
-  // cout<<"[ IMU ]: point size: "<<lidar_meas.lidar->points.size()<<endl;
-
-  /*** Initialize IMU pose ***/
-  // IMUpose.clear();
 
   /*** forward propagation at each imu point ***/
   V3D acc_imu(acc_s_last), angvel_avr(angvel_last), acc_avr, vel_imu(state_inout.vel_end), pos_imu(state_inout.pos_end);
@@ -305,8 +255,6 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
   double tau;
   if (!imu_time_init)
   {
-    // imu_time = v_imu.front()->header.stamp.toSec() - first_lidar_time;
-    // tau = 1.0 / (0.25 * sin(2 * CV_PI * 0.5 * imu_time) + 0.75);
     tau = 1.0;
     imu_time_init = true;
   }
@@ -315,10 +263,6 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
     tau = state_inout.inv_expo_time;
     // ROS_ERROR("tau: %.6f !!!!!!", tau);
   }
-  // state_inout.cov(6, 6) = 0.01;
-
-  // ROS_ERROR("lidar_meas.lio_vio_flg");
-  // cout<<"lidar_meas.lio_vio_flg: "<<lidar_meas.lio_vio_flg<<endl;
   switch (lidar_meas.lio_vio_flg)
   {
   case LIO: //此处没有break，所以会执行VIO的case
@@ -330,29 +274,15 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
       auto tail = v_imu[i + 1];
       // 避免重复积分
       if (tail->header.stamp.toSec() < prop_beg_time) continue;
-
       angvel_avr << 0.5 * (head->angular_velocity.x + tail->angular_velocity.x), 0.5 * (head->angular_velocity.y + tail->angular_velocity.y),
           0.5 * (head->angular_velocity.z + tail->angular_velocity.z);
 
-      // angvel_avr<<tail->angular_velocity.x, tail->angular_velocity.y,
-      // tail->angular_velocity.z;
-
       acc_avr << 0.5 * (head->linear_acceleration.x + tail->linear_acceleration.x), 0.5 * (head->linear_acceleration.y + tail->linear_acceleration.y),
           0.5 * (head->linear_acceleration.z + tail->linear_acceleration.z);
-
-      // cout<<"angvel_avr: "<<angvel_avr.transpose()<<endl;
-      // cout<<"acc_avr: "<<acc_avr.transpose()<<endl;
-
-      // #ifdef DEBUG_PRINT
       fout_imu << setw(10) << head->header.stamp.toSec() - first_lidar_time << " " << angvel_avr.transpose() << " " << acc_avr.transpose() << endl;
-      // #endif
-
-      // imu_time = head->header.stamp.toSec() - first_lidar_time;
-
       angvel_avr -= state_inout.bias_g;
       //尺度校正和零偏去除
       acc_avr = acc_avr * G_m_s2 / mean_acc.norm() - state_inout.bias_a;
-
       if (head->header.stamp.toSec() < prop_beg_time)
       {
         // printf("00 \n");
@@ -386,14 +316,10 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
       // imu递推状态量的协方差传播
       F_x.block<3, 3>(0, 0) = Exp(angvel_avr, -dt);
       if (ba_bg_est_en) F_x.block<3, 3>(0, 10) = -Eye3d * dt;
-      // F_x.block<3,3>(3,0)  = R_imu * off_vel_skew * dt;
       F_x.block<3, 3>(3, 7) = Eye3d * dt;
       F_x.block<3, 3>(7, 0) = -R_imu * acc_avr_skew * dt;
       if (ba_bg_est_en) F_x.block<3, 3>(7, 13) = -R_imu * dt;
       if (gravity_est_en) F_x.block<3, 3>(7, 16) = Eye3d * dt;
-
-      // tau = 1.0 / (0.25 * sin(2 * CV_PI * 0.5 * imu_time) + 0.75);
-      // F_x(6,6) = 0.25 * 2 * CV_PI * 0.5 * cos(2 * CV_PI * 0.5 * imu_time) * (-tau*tau); F_x(18,18) = 0.00001;
       if (exposure_estimate_en) cov_w(6, 6) = cov_inv_expo * dt * dt;
       cov_w.block<3, 3>(0, 0).diagonal() = cov_gyr * dt * dt;
       cov_w.block<3, 3>(7, 7) = R_imu * cov_acc.asDiagonal() * R_imu.transpose() * dt * dt;
@@ -401,25 +327,14 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
       cov_w.block<3, 3>(13, 13).diagonal() = cov_bias_acc * dt * dt; // bias acc covariance
 
       state_inout.cov = F_x * state_inout.cov * F_x.transpose() + cov_w;
-      // state_inout.cov.block<18,18>(0,0) = F_x.block<18,18>(0,0) *
-      // state_inout.cov.block<18,18>(0,0) * F_x.block<18,18>(0,0).transpose() +
-      // cov_w.block<18,18>(0,0);
-
-      // tau = tau + 0.25 * 2 * CV_PI * 0.5 * cos(2 * CV_PI * 0.5 * imu_time) *
-      // (-tau*tau) * dt;
-
-      // tau = 1.0 / (0.25 * sin(2 * CV_PI * 0.5 * imu_time) + 0.75);
 
       /* propogation of IMU attitude */
       // imu前向传播：PVQ积分递推
       R_imu = R_imu * Exp_f;
-
       /* Specific acceleration (global frame) of IMU */
       acc_imu = R_imu * acc_avr + state_inout.gravity;
-
       /* propogation of IMU */
       pos_imu = pos_imu + vel_imu * dt + 0.5 * acc_imu * dt * dt;
-
       /* velocity of IMU */
       vel_imu = vel_imu + acc_imu * dt;
 
@@ -427,18 +342,11 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
       angvel_last = angvel_avr;
       acc_s_last = acc_imu;
 
-      // cout<<setw(20)<<"offset_t: "<<offs_t<<"tail->header.stamp.toSec():
-      // "<<tail->header.stamp.toSec()<<endl; printf("[ LIO Propagation ]
-      // offs_t: %lf \n", offs_t);
       // 缓存imu递推的轨迹
       IMUpose.push_back(set_pose6d(offs_t, acc_imu, angvel_avr, vel_imu, pos_imu, R_imu));
     }
 
-    // unbiased_gyr = V3D(IMUpose.back().gyr[0], IMUpose.back().gyr[1], IMUpose.back().gyr[2]);
-    // cout<<"prop end - start: "<<prop_end_time - prop_beg_time<<" dt_all: "<<dt_all<<endl;
     lidar_meas.last_lio_update_time = prop_end_time;
-    // dt = prop_end_time - imu_end_time;
-    // printf("[ LIO Propagation ] dt: %lf \n", dt);
     break;
   }
 
@@ -447,50 +355,9 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
   state_inout.pos_end = pos_imu;
   state_inout.inv_expo_time = tau;
 
-  /*** calculated the pos and attitude prediction at the frame-end ***/
-  // if (imu_end_time>prop_beg_time)
-  // {
-  //   double note = prop_end_time > imu_end_time ? 1.0 : -1.0;
-  //   dt = note * (prop_end_time - imu_end_time);
-  //   state_inout.vel_end = vel_imu + note * acc_imu * dt;
-  //   state_inout.rot_end = R_imu * Exp(V3D(note * angvel_avr), dt);
-  //   state_inout.pos_end = pos_imu + note * vel_imu * dt + note * 0.5 *
-  //   acc_imu * dt * dt;
-  // }
-  // else
-  // {
-  //   double note = prop_end_time > prop_beg_time ? 1.0 : -1.0;
-  //   dt = note * (prop_end_time - prop_beg_time);
-  //   state_inout.vel_end = vel_imu + note * acc_imu * dt;
-  //   state_inout.rot_end = R_imu * Exp(V3D(note * angvel_avr), dt);
-  //   state_inout.pos_end = pos_imu + note * vel_imu * dt + note * 0.5 *
-  //   acc_imu * dt * dt;
-  // }
-
-  // cout<<"[ Propagation ] output state: "<<state_inout.vel_end.transpose() <<
-  // state_inout.pos_end.transpose()<<endl;
-
   last_imu = v_imu.back();
   last_prop_end_time = prop_end_time;
-
   double t1 = omp_get_wtime();
-
-  // auto pos_liD_e = state_inout.pos_end + state_inout.rot_end *
-  // Lid_offset_to_IMU; auto R_liD_e   = state_inout.rot_end * Lidar_R_to_IMU;
-
-  // cout<<"[ IMU ]: vel "<<state_inout.vel_end.transpose()<<" pos
-  // "<<state_inout.pos_end.transpose()<<"
-  // ba"<<state_inout.bias_a.transpose()<<" bg
-  // "<<state_inout.bias_g.transpose()<<endl; cout<<"propagated cov:
-  // "<<state_inout.cov.diagonal().transpose()<<endl;
-
-  //   cout<<"UndistortPcl Time:";
-  //   for (auto it = IMUpose.begin(); it != IMUpose.end(); ++it) {
-  //     cout<<it->offset_time<<" ";
-  //   }
-  //   cout<<endl<<"UndistortPcl size:"<<IMUpose.size()<<endl;
-  //   cout<<"Undistorted pcl_out.size: "<<pcl_out.size()
-  //          <<"lidar_meas.size: "<<lidar_meas.lidar->points.size()<<endl;
   if (pcl_wait_proc.points.size() < 1) return;
 
   /*** undistort each lidar point (backward propagation), ONLY working for LIO
@@ -515,30 +382,18 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
       vel_imu << VEC_FROM_ARRAY(head->vel);
       pos_imu << VEC_FROM_ARRAY(head->pos);
       angvel_avr << VEC_FROM_ARRAY(head->gyr);
-
-      // printf("head->offset_time: %lf \n", head->offset_time);
-      // printf("it_pcl->curvature: %lf pt dt: %lf \n", it_pcl->curvature,
-      // it_pcl->curvature / double(1000) - head->offset_time);
       for (; it_pcl->curvature / double(1000) > head->offset_time; it_pcl--)
       {
         dt = it_pcl->curvature / double(1000) - head->offset_time;
-        
-        
         /* Transform to the 'end' frame */
         M3D R_i(R_imu * Exp(angvel_avr, dt));
         V3D T_ei(pos_imu + vel_imu * dt + 0.5 * acc_imu * dt * dt - state_inout.pos_end);
-
         V3D P_i(it_pcl->x, it_pcl->y, it_pcl->z);
-        // V3D P_compensate = Lid_rot_to_IMU.transpose() *
-        // (state_inout.rot_end.transpose() * (R_i * (Lid_rot_to_IMU * P_i +
-        // Lid_offset_to_IMU) + T_ei) - Lid_offset_to_IMU);
         V3D P_compensate = (extR_Ri * (R_i * (Lid_rot_to_IMU * P_i + Lid_offset_to_IMU) + T_ei) - exrR_extT);
-
         /// save Undistorted points and their rotation
         it_pcl->x = P_compensate(0);
         it_pcl->y = P_compensate(1);
         it_pcl->z = P_compensate(2);
-        
         if (it_pcl == pcl_wait_proc.points.begin()) break;
       }
     }
@@ -561,14 +416,14 @@ void ImuProcess::Process2(LidarMeasureGroup &lidar_meas, StatesGroup &stat, Poin
   }
 
   MeasureGroup meas = lidar_meas.measures.back();
-  // 默认imu_need_init=true,每次来数据后都会进行imu初始化，达到阈值MAX_INI_COUNT后imu_need_init=false，初始化成功！
+  // 默认imu_need_init=true,
+  // 每次来数据后都会进行imu初始化，达到阈值MAX_INI_COUNT，imu_need_init=false，初始化成功
   if (imu_need_init)
   {
     double pcl_end_time = lidar_meas.lio_vio_flg == LIO ? meas.lio_time : meas.vio_time;
-    // lidar_meas.last_lio_update_time = pcl_end_time;
 
     if (meas.imu.empty()) { return; };
-    /// The very first lidar frame 
+
     // imu初始化：计算重力加速度方向
     IMU_init(meas, stat, init_iter_num);
 
@@ -592,7 +447,7 @@ void ImuProcess::Process2(LidarMeasureGroup &lidar_meas, StatesGroup &stat, Poin
 
     return;
   }
+  
   //点云去畸变
   UndistortPcl(lidar_meas, stat, *cur_pcl_un_);
-  // cout << "[ IMU ] undistorted point num: " << cur_pcl_un_->size() << endl;
 }

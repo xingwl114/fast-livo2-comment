@@ -114,6 +114,7 @@ public:
   bool raycast_en = false;
   int lidar_en = 1;
   bool is_first_frame = false;
+  double voxel_size_;
   int grid_size, patch_size, grid_n_width, grid_n_height, patch_pyrimid_level;
   double outlier_threshold;
   double plot_time;
@@ -186,10 +187,10 @@ public:
   double aver_time_map_inre = 0;
   bool colmap_output_en = false;
   // 新增变量和函数
-  bool save_vio_file_ = false;
+  bool save_vio_file_ = true;
   bool save_lio_file_ = false;
-  bool save_all_pcd_ = true;
-  bool save_odo_file_ = true;
+  bool save_all_pcd_ = false;
+  bool save_odo_file_ = false;
   bool is_first_pos_= true;
   V3D last_vio_pos_{0,0,0};
   void WriteVioProjectionDataToFile(cv::Mat const& img_origin);
